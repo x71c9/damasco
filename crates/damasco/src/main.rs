@@ -536,12 +536,22 @@ async fn runtimes(config_path: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let resolved = runtime::Runtimes::resolve(&config.runtimes, &config.data_dir)?;
     let all = assistant::Provider::ALL;
     let missing = all.iter().any(|p| !resolved.missing(Some(*p)).is_empty());
-    let resolved = if resolved.managed && missing {
+    let chromium = config.assistant.full && resolved.chromium_missing();
+    let resolved = if (resolved.managed && missing) || chromium {
         let data_dir = config.data_dir.clone();
+        let node = resolved.managed;
+        let providers: Vec<_> = if resolved.managed {
+            all.to_vec()
+        } else {
+            Vec::new()
+        };
         tokio::task::spawn_blocking(move || {
-            runtime::install(&data_dir, true, &all, &|step| eprintln!("damasco: {step}"))
+            runtime::install(&data_dir, node, &providers, chromium, &|step| {
+                eprintln!("damasco: {step}")
+            })
         })
-        .await??
+        .await??;
+        runtime::Runtimes::resolve(&config.runtimes, &config.data_dir)?
     } else {
         resolved
     };
@@ -572,26 +582,39 @@ fn prepare_runtimes(
 ) -> Result<(), Box<dyn Error>> {
     let resolved = runtime::Runtimes::resolve(&config.runtimes, &config.data_dir)?;
     let missing = resolved.missing(Some(active));
-    if missing.is_empty() || !(resolved.managed || resolved.downloads(active)) {
+    let clis = !missing.is_empty() && (resolved.managed || resolved.downloads(active));
+    // The agent's browser comes after the rest: the chat and the builds do
+    // not wait for it.
+    let chromium = config.assistant.full && resolved.chromium_missing();
+    if !clis {
         print_versions(&resolved);
+    }
+    if !clis && !chromium {
         return Ok(());
     }
     let data_dir = config.data_dir.clone();
     let node = resolved.managed;
     tokio::task::spawn_blocking(move || {
-        match runtime::install(&data_dir, node, &[active], &|step| {
-            eprintln!("damasco: {step}")
-        }) {
-            Ok(installed) => {
-                print_versions(&installed);
-                // The sites at work build with the runtimes just installed.
-                for runtime in registry.iter().flat_map(|r| r.all_loaded()) {
-                    if runtime.builder.builds_by_itself() {
-                        runtime.builder.request();
+        let report = |step: &str| eprintln!("damasco: {step}");
+        if clis {
+            match runtime::install(&data_dir, node, &[active], false, &report) {
+                Ok(installed) => {
+                    print_versions(&installed);
+                    // The sites at work build with the runtimes just installed.
+                    for runtime in registry.iter().flat_map(|r| r.all_loaded()) {
+                        if runtime.builder.builds_by_itself() {
+                            runtime.builder.request();
+                        }
                     }
                 }
+                Err(err) => eprintln!("damasco: runtimes not installed: {err}"),
             }
-            Err(err) => eprintln!("damasco: runtimes not installed: {err}"),
+        }
+        if chromium {
+            match runtime::install(&data_dir, false, &[], true, &report) {
+                Ok(_) => eprintln!("damasco: Chromium {} ready", runtime::CHROMIUM_VERSION),
+                Err(err) => eprintln!("damasco: Chromium not installed: {err}"),
+            }
         }
     });
     Ok(())
@@ -651,8 +674,13 @@ async fn sandbox_run(
         let limits = prepare_limits(&config)?;
         let procs = limits.as_ref().map(|groups| groups.procs(profile));
         let policy_dir = run_dir.join("policy");
-        policy::write(&policy_dir, config.assistant.connectors)?;
+        policy::write(
+            &policy_dir,
+            config.assistant.connectors,
+            config.assistant.full,
+        )?;
         let damasco = std::env::current_exe()?;
+        let launcher = policy::write_chromium_launcher(&config.data_dir)?;
         let sandbox = sandbox::Sandbox {
             profile,
             bwrap,
@@ -672,6 +700,7 @@ async fn sandbox_run(
                 attachments: None,
                 locked: Vec::new(),
                 locked_in_site: Vec::new(),
+                launcher: config.assistant.full.then_some(launcher.as_path()),
             }),
             cgroup: procs.as_deref(),
         };
@@ -705,13 +734,14 @@ async fn sandbox_run(
 /// the systemd service) the sandbox runs without limits, and the log says so.
 fn prepare_limits(config: &Config) -> Result<Option<cgroup::Cgroups>, Box<dyn Error>> {
     let total = cgroup::total_memory().ok_or("cannot read the machine's memory")?;
-    let limits = cgroup::Limits::compute(&config.limits, total)?;
+    let limits = cgroup::Limits::compute(&config.limits, total, config.assistant.full)?;
     match cgroup::Cgroups::prepare(&limits) {
         Ok(groups) => {
             eprintln!(
-                "damasco: sandbox limits: agent {}, build {}, 512 processes each",
+                "damasco: sandbox limits: agent {}, build {}, {} processes each",
                 cgroup::Size(limits.agent_memory),
-                cgroup::Size(limits.build_memory)
+                cgroup::Size(limits.build_memory),
+                cgroup::SANDBOX_PIDS
             );
             Ok(Some(groups))
         }
@@ -903,7 +933,12 @@ fn start_agent(
 ) -> Result<(std::sync::Arc<agent::Account>, RegistrySlot), Box<dyn Error>> {
     let run_dir = runtime_dir(&config.data_dir)?;
     let policy_dir = run_dir.join("policy");
-    policy::write(&policy_dir, config.assistant.connectors)?;
+    policy::write(
+        &policy_dir,
+        config.assistant.connectors,
+        config.assistant.full,
+    )?;
+    policy::write_chromium_launcher(&config.data_dir)?;
     let homes = config.data_dir.join("agent");
     agent::separate_homes(&homes)?;
     std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)

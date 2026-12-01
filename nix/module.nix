@@ -9,11 +9,12 @@
 #                               /etc/damasco-blog/damasco.toml, /var/lib/damasco-blog
 #
 # The service settings follow packaging/systemd/damasco.service; a change
-# there belongs here too. Node.js and Claude Code come from nixpkgs, since
-# the builds damasco downloads expect a dynamic loader NixOS does not have:
-# Node.js from the system's, Claude Code from the one this flake locks, in
-# the version damasco is tested with (a stable channel keeps one too old for
-# the artifacts). Codex, a static binary, is still downloaded by damasco.
+# there belongs here too. Node.js, Claude Code and the agent's Chromium come
+# from nixpkgs, since the builds damasco downloads expect a dynamic loader
+# NixOS does not have: Node.js and Chromium from the system's, Claude Code
+# from the one this flake locks, in the version damasco is tested with (a
+# stable channel keeps one too old for the artifacts). Codex, a static
+# binary, is still downloaded by damasco.
 # Updates come from the flake input, not from the panel.
 self:
 {
@@ -100,6 +101,9 @@ let
           runtimes = {
             node = lib.getExe cfg.nodejs;
             claude = lib.getExe cfg.claudeCode;
+          }
+          // lib.optionalAttrs (cfg.chromium != null) {
+            chromium = lib.getExe cfg.chromium;
           };
         }
         // lib.optionalAttrs (site.askPort != null) {
@@ -126,6 +130,13 @@ in
       default = pinned.claude-code;
       defaultText = lib.literalExpression "damasco.inputs.nixpkgs: claude-code";
       description = "Claude Code, by default from the nixpkgs of the damasco flake rather than the system's, in the version damasco is tested with. It is unfree: nixpkgs.config.allowUnfree, or an allowUnfreePredicate that admits claude-code.";
+    };
+
+    chromium = mkOption {
+      type = types.nullOr types.package;
+      default = pkgs.chromium;
+      defaultText = lib.literalExpression "pkgs.chromium";
+      description = "The headless browser the agent looks at its pages with, from nixpkgs: the build damasco downloads expects a dynamic loader NixOS does not have. null leaves the agent without a browser.";
     };
 
     instances = mkOption {
@@ -192,6 +203,12 @@ in
 
     # damasco on the PATH, for owner-link and check.
     environment.systemPackages = [ cfg.package ];
+
+    # Fonts for the pages the agent's browser draws: a server often has none.
+    fonts = mkIf (cfg.chromium != null) {
+      fontconfig.enable = lib.mkDefault true;
+      enableDefaultPackages = lib.mkDefault true;
+    };
 
     environment.etc = lib.mapAttrs' (
       name: site: lib.nameValuePair "${name}/damasco.toml" { source = configFile name site; }

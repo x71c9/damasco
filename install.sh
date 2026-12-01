@@ -356,7 +356,7 @@ install_packages() {
   command -v bwrap >/dev/null || missing+=(bubblewrap)
   command -v git >/dev/null || missing+=(git)
   [ -d /etc/ssl/certs ] || [ -d /etc/pki/tls/certs ] || missing+=(ca-certificates)
-  ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1 ' || atomic=1
+  has_library 'libatomic\.so\.1' || atomic=1
   for manager in apt-get dnf pacman zypper ""; do
     [ -z "$manager" ] || command -v "$manager" >/dev/null && break
   done
@@ -367,19 +367,129 @@ install_packages() {
       *) missing+=(libatomic) ;;
     esac
   fi
-  [ "${#missing[@]}" -gt 0 ] || return 0
-  [ -n "$manager" ] || fail "no known package manager: install ${missing[*]}, then run the installer again"
-  say "installing ${missing[*]}"
-  # Quiet unless it fails: package managers and their hooks talk a lot.
-  if ! case "$manager" in
-    apt-get) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" ;;
-    dnf) dnf install -y -q "${missing[@]}" ;;
-    pacman) pacman -S --noconfirm --needed "${missing[@]}" ;;
-    zypper) zypper --non-interactive --quiet install "${missing[@]}" ;;
-  esac >"$WORK/packages.log" 2>&1; then
-    cat "$WORK/packages.log" >&2
-    fail "$manager could not install ${missing[*]}"
+  if [ "${#missing[@]}" -gt 0 ]; then
+    [ -n "$manager" ] || fail "no known package manager: install ${missing[*]}, then run the installer again"
+    say "installing ${missing[*]}"
+    if ! install_with "$manager" "${missing[@]}"; then
+      cat "$WORK/packages.log" >&2
+      fail "$manager could not install ${missing[*]}"
+    fi
   fi
+  install_browser_packages "$manager"
+}
+
+# The libraries of the agent's browser, in a step of their own: the browser
+# is how the agent looks at its pages, not a condition of the installation,
+# so what goes wrong here is a warning.
+install_browser_packages() {
+  local manager="$1" browser package packages=()
+  local need="the agent's browser needs the libraries of Chrome's headless shell (NSS, ATK, X11, GBM, ALSA, fontconfig)"
+  if ! browser="$(browser_packages "$manager")"; then
+    say "warning: no known package manager; $need"
+    return 0
+  fi
+  [ -n "$browser" ] || return 0
+  if [ "$manager" = apt-get ] && ! apt_update >"$WORK/packages.log" 2>&1; then
+    say "warning: apt-get update failed; $need"
+    return 0
+  fi
+  for package in $browser; do
+    # Debian 13 and Ubuntu 24.04 renamed some for 64-bit time.
+    if [ "$manager" = apt-get ] && apt-cache show "${package}t64" >/dev/null 2>&1; then
+      package="${package}t64"
+    fi
+    packages+=("$package")
+  done
+  say "installing ${packages[*]} for the agent's browser"
+  if ! install_with "$manager" "${packages[@]}"; then
+    cat "$WORK/packages.log" >&2
+    say "warning: $manager could not install them; $need"
+  fi
+}
+
+# Installs packages with `manager`, quietly unless it fails: package
+# managers and their hooks talk a lot. The output is in packages.log.
+install_with() {
+  local manager="$1"
+  shift
+  case "$manager" in
+    apt-get) apt_update && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" ;;
+    dnf) dnf install -y -q "$@" ;;
+    pacman) pacman -S --noconfirm --needed "$@" ;;
+    zypper) zypper --non-interactive --quiet install "$@" ;;
+  esac >"$WORK/packages.log" 2>&1
+}
+
+# apt's package lists, fetched once.
+apt_update() {
+  [ -z "${APT_UPDATED:-}" ] || return 0
+  apt-get update -qq && APT_UPDATED=1
+}
+
+# Whether the dynamic linker knows the library named by the pattern. grep
+# reads all of ldconfig's output: stopping at the first match would end
+# ldconfig with SIGPIPE, a failure under pipefail.
+has_library() {
+  [ "$(ldconfig -p 2>/dev/null | grep -c "$1 ")" -gt 0 ]
+}
+
+# The libraries of the agent's headless Chromium (Chrome for Testing's
+# headless shell, which damasco downloads) that the machine lacks, as
+# packages of `manager`, and fontconfig with a font for the pages it draws.
+# Each line: a library, then its package for apt-get (before the renaming
+# for 64-bit time), dnf, pacman, zypper. Fails without a known manager when
+# a library is missing.
+browser_packages() {
+  local manager="$1" column library apt dnf pacman zypper package
+  case "$manager" in
+    apt-get) column=2 ;;
+    dnf) column=3 ;;
+    pacman) column=4 ;;
+    zypper) column=5 ;;
+    *) column="" ;;
+  esac
+  local packages=()
+  while read -r library apt dnf pacman zypper; do
+    [ -n "$library" ] || continue
+    if [ "$library" = fonts ]; then
+      command -v fc-list >/dev/null && [ "$(fc-list 2>/dev/null | wc -l)" -gt 0 ] && continue
+    else
+      has_library "$library" && continue
+    fi
+    [ -n "$column" ] || return 1
+    case "$column" in
+      2) package="$apt" ;;
+      3) package="$dnf" ;;
+      4) package="$pacman" ;;
+      5) package="$zypper" ;;
+    esac
+    case " ${packages[*]} " in *" $package "*) ;; *) packages+=("$package") ;; esac
+  done <<'EOF'
+libglib-2.0.so.0 libglib2.0-0 glib2 glib2 libglib-2_0-0
+libgobject-2.0.so.0 libglib2.0-0 glib2 glib2 libgobject-2_0-0
+libgio-2.0.so.0 libglib2.0-0 glib2 glib2 libgio-2_0-0
+libnspr4.so libnspr4 nspr nspr mozilla-nspr
+libnss3.so libnss3 nss nss mozilla-nss
+libatk-1.0.so.0 libatk1.0-0 atk at-spi2-core libatk-1_0-0
+libatk-bridge-2.0.so.0 libatk-bridge2.0-0 at-spi2-atk at-spi2-core libatk-bridge-2_0-0
+libatspi.so.0 libatspi2.0-0 at-spi2-core at-spi2-core libatspi0
+libdbus-1.so.3 libdbus-1-3 dbus-libs dbus libdbus-1-3
+libX11.so.6 libx11-6 libX11 libx11 libX11-6
+libXcomposite.so.1 libxcomposite1 libXcomposite libxcomposite libXcomposite1
+libXdamage.so.1 libxdamage1 libXdamage libxdamage libXdamage1
+libXext.so.6 libxext6 libXext libxext libXext6
+libXfixes.so.3 libxfixes3 libXfixes libxfixes libXfixes3
+libXrandr.so.2 libxrandr2 libXrandr libxrandr libXrandr2
+libgbm.so.1 libgbm1 mesa-libgbm mesa libgbm1
+libexpat.so.1 libexpat1 expat expat libexpat1
+libxcb.so.1 libxcb1 libxcb libxcb libxcb1
+libxkbcommon.so.0 libxkbcommon0 libxkbcommon libxkbcommon libxkbcommon0
+libudev.so.1 libudev1 systemd-libs systemd-libs libudev1
+libasound.so.2 libasound2 alsa-lib alsa-lib libasound2
+libfontconfig.so.1 fontconfig fontconfig fontconfig fontconfig
+fonts fonts-liberation liberation-sans-fonts ttf-liberation liberation-fonts
+EOF
+  [ "${#packages[@]}" -eq 0 ] || printf '%s\n' "${packages[@]}"
 }
 
 # Ubuntu 23.10 and later restrict user namespaces through AppArmor.

@@ -754,6 +754,8 @@ pub fn idle(data_dir: &Path) -> Arc<Builder> {
             codex: None,
             managed: false,
             codex_managed: false,
+            chromium: None,
+            chromium_managed: false,
         },
         bwrap: None,
         damasco: PathBuf::from("/nonexistent/damasco"),

@@ -261,10 +261,62 @@ pub fn clear_way(root: &Path, path: impl AsRef<Path>) -> Result<()> {
     Ok(())
 }
 
+/// Moves `path` under `root` aside, next to it, when it is a folder where a
+/// file is wanted (`folder` false) or the other way round: a mount there
+/// would fail. Nothing is lost; run after [`clear_way`], which takes links
+/// away.
+pub fn set_aside(root: &Path, path: impl AsRef<Path>, folder: bool) -> Result<()> {
+    let (dir, name) = match parent(root, path.as_ref()) {
+        Ok(found) => found,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let kind = match dir.kind(name) {
+        Ok(kind) => kind,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if kind.is_dir() == folder {
+        return Ok(());
+    }
+    let aside = format!(
+        "{}.damasco-aside-{}",
+        name.to_string_lossy(),
+        crate::site::ulid()
+    );
+    std::fs::rename(dir.at(name)?, dir.at(OsStr::new(&aside))?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn what_has_the_wrong_kind_for_a_mount_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        // A file where a folder is mounted, a folder where a file is.
+        std::fs::write(root.join(".claude/skills"), "x").unwrap();
+        std::fs::create_dir(root.join(".claude/settings.json")).unwrap();
+        set_aside(root, ".claude/skills", true).unwrap();
+        set_aside(root, ".claude/settings.json", false).unwrap();
+        assert!(!root.join(".claude/skills").exists());
+        assert!(!root.join(".claude/settings.json").exists());
+        let names: Vec<String> = std::fs::read_dir(root.join(".claude"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.iter().all(|name| name.contains(".damasco-aside-")));
+        // The right kind, or nothing there, stays as it is.
+        std::fs::create_dir(root.join(".claude/skills")).unwrap();
+        set_aside(root, ".claude/skills", true).unwrap();
+        set_aside(root, ".claude/agents", true).unwrap();
+        set_aside(root, ".missing/x", true).unwrap();
+        assert!(root.join(".claude/skills").is_dir());
+    }
 
     /// A confined folder, and a place outside it.
     fn places() -> (tempfile::TempDir, PathBuf, PathBuf) {

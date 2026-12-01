@@ -90,6 +90,9 @@ pub struct RuntimeConfig {
     pub claude: Option<String>,
     /// Codex, optional: without it the assistant is Claude only.
     pub codex: Option<String>,
+    /// A headless Chromium for the agent, used instead of the one damasco
+    /// downloads (for example on NixOS).
+    pub chromium: Option<String>,
 }
 
 /// The reverse proxy in front of damasco. Requests from these addresses may
@@ -133,11 +136,21 @@ pub struct AssistantConfig {
     /// in the chat before its first use. `false` keeps them away.
     #[serde(default = "default_true")]
     pub connectors: bool,
+    /// The assistant works as its CLI does in a terminal: technical replies,
+    /// builds, development servers and a headless browser to check the
+    /// result, its own MCP servers, skills, plugins and settings, shared by
+    /// every site of the installation. `false` gives the rules for people
+    /// who are not technical, and a home no session can change.
+    #[serde(default = "default_true")]
+    pub full: bool,
 }
 
 impl Default for AssistantConfig {
     fn default() -> Self {
-        Self { connectors: true }
+        Self {
+            connectors: true,
+            full: true,
+        }
     }
 }
 
@@ -457,6 +470,14 @@ mod tests {
         assert!(Config::parse(VALID).unwrap().assistant.connectors);
         let off = Config::parse(&format!("{VALID}\n[assistant]\nconnectors = false\n")).unwrap();
         assert!(!off.assistant.connectors);
+    }
+
+    #[test]
+    fn the_assistant_is_full_unless_turned_off() {
+        assert!(Config::parse(VALID).unwrap().assistant.full);
+        let simple = Config::parse(&format!("{VALID}\n[assistant]\nfull = false\n")).unwrap();
+        assert!(!simple.assistant.full);
+        assert!(simple.assistant.connectors);
     }
 
     #[test]

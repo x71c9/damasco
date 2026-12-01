@@ -664,29 +664,36 @@ pub fn account_of(result: &Value) -> Account {
 /// Codex's managed files: `requirements.toml`, which nothing can loosen,
 /// and `managed_config.toml`, above the user's configuration. `rules` are
 /// the product's rules, given as developer instructions.
-pub fn managed_files(rules: &str) -> [(&'static str, String); 2] {
+///
+/// In `full`, Codex works as in a terminal: its own hooks, plugins, skills
+/// and suggested tools. What stays fixed is what the chat needs (approvals
+/// on request, the sandbox being damasco's) and what has no place in it:
+/// the account's apps, which no person is asked about before their first
+/// use as Claude's connectors are; Codex's own browser and computer use,
+/// where the agent has damasco's Chromium; and a daemon that would outlive
+/// the turn, which ends with the sandbox.
+pub fn managed_files(rules: &str, full: bool) -> [(&'static str, String); 2] {
     let rules = rules.replace("'''", "' ' '");
+    let (hooks_only, features) = if full {
+        (
+            "",
+            "apps = false\nbrowser_use = false\nbrowser_use_external = false\ncomputer_use = false\ndaemon_auto_start = false\n",
+        )
+    } else {
+        (
+            "allow_managed_hooks_only = true\n",
+            "hooks = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\ncomputer_use = false\ntool_suggest = false\nskill_mcp_dependency_install = false\ndaemon_auto_start = false\n",
+        )
+    };
     let requirements = format!(
         r#"# Written by damasco: the assistant reads it, nothing can loosen it.
 allowed_approval_policies = ["on-request"]
 allowed_sandbox_modes = ["danger-full-access"]
-allow_managed_hooks_only = true
-additional_developer_instructions = '''
+{hooks_only}additional_developer_instructions = '''
 {rules}'''
 
 [features]
-hooks = false
-plugins = false
-remote_plugin = false
-plugin_sharing = false
-apps = false
-browser_use = false
-browser_use_external = false
-computer_use = false
-tool_suggest = false
-skill_mcp_dependency_install = false
-daemon_auto_start = false
-"#
+{features}"#
     );
     let managed = r#"# Written by damasco: above the configuration of the agent's home.
 approval_policy = "on-request"
@@ -715,11 +722,39 @@ default_tools_approval_mode = "approve"
 /// Codex would read there. `/site` is trusted, so the interactive Codex
 /// opens it without asking; the site's own `.codex`, which a trusted
 /// project could use to change the configuration, is an empty read-only
-/// directory in the sandbox.
+/// directory in the sandbox. In full the home's configuration is Codex's
+/// own, with `/site` trusted by [`trust_site`].
 pub const HOME_CONFIG: &str = r#"# Written by damasco and read-only for the assistant.
 [projects."/site"]
 trust_level = "trusted"
 "#;
+
+/// `config` (the text of Codex's `config.toml`, empty when there is none)
+/// with `/site` trusted: the table added at the end, the rest of the text,
+/// comments included, as it was. `None` when `/site` is there already, in
+/// whatever way the configuration names it (the person's own choice), or
+/// when the text is not TOML, which Codex would refuse too.
+pub fn trust_site(config: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(config).ok()?;
+    if table
+        .get("projects")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|projects| projects.contains_key("/site"))
+    {
+        return None;
+    }
+    let mut text = config.to_string();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if !text.trim().is_empty() {
+        text.push('\n');
+    }
+    text.push_str("[projects.\"/site\"]\ntrust_level = \"trusted\"\n");
+    // `projects` written inline cannot take a table after it.
+    toml::from_str::<toml::Table>(&text).ok()?;
+    Some(text)
+}
 
 /// Files of Codex's home the agent could use to change the rules of later
 /// turns, mounted read-only (empty) over the home.
@@ -1130,8 +1165,67 @@ mod tests {
     }
 
     #[test]
+    fn the_site_is_trusted_in_codex_s_own_configuration() {
+        let empty = trust_site("").unwrap();
+        let parsed: toml::Table = toml::from_str(&empty).unwrap();
+        assert_eq!(
+            parsed["projects"]["/site"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        // Codex's own settings stay.
+        let mine = "model = \"gpt-x\"\n[mcp_servers.docs]\ncommand = \"docs\"\n";
+        let parsed: toml::Table = toml::from_str(&trust_site(mine).unwrap()).unwrap();
+        assert_eq!(parsed["model"].as_str(), Some("gpt-x"));
+        assert_eq!(
+            parsed["mcp_servers"]["docs"]["command"].as_str(),
+            Some("docs")
+        );
+        assert_eq!(
+            parsed["projects"]["/site"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        // The text stays as it was, comments included, with the table added
+        // at the end.
+        let commented = "# my model\nmodel = \"gpt-x\"";
+        let trusted = trust_site(commented).unwrap();
+        assert!(trusted.starts_with("# my model\nmodel = \"gpt-x\"\n\n[projects.\"/site\"]"));
+        // Nothing to write when /site is named already, whatever the person
+        // chose for it, or when the text is not TOML or cannot take the table.
+        assert_eq!(trust_site(&empty), None);
+        assert_eq!(
+            trust_site("[projects.\"/site\"]\ntrust_level = \"untrusted\"\n"),
+            None
+        );
+        assert_eq!(trust_site("not = [toml"), None);
+        assert_eq!(trust_site("projects = { \"/x\" = {} }\n"), None);
+    }
+
+    #[test]
+    fn in_full_codex_keeps_its_own_hooks_plugins_and_skills() {
+        let [(_, requirements), _] = managed_files("Rule one.", true);
+        let parsed: toml::Table = toml::from_str(&requirements).unwrap();
+        assert!(parsed.get("allow_managed_hooks_only").is_none());
+        let features = parsed["features"].as_table().unwrap();
+        for feature in [
+            "hooks",
+            "plugins",
+            "tool_suggest",
+            "skill_mcp_dependency_install",
+        ] {
+            assert!(features.get(feature).is_none(), "{feature}");
+        }
+        for feature in ["apps", "computer_use", "daemon_auto_start"] {
+            assert_eq!(features[feature].as_bool(), Some(false), "{feature}");
+        }
+        assert_eq!(
+            parsed["allowed_approval_policies"][0].as_str(),
+            Some("on-request")
+        );
+    }
+
+    #[test]
     fn the_managed_files_hold_the_rules() {
-        let [(_, requirements), (_, managed)] = managed_files("Rule one.\n'''");
+        let [(_, requirements), (_, managed)] = managed_files("Rule one.\n'''", false);
         assert!(requirements.contains("Rule one."));
         assert!(requirements.contains("hooks = false"));
         assert!(managed.contains("[mcp_servers.damasco]"));
