@@ -18,8 +18,9 @@ const MIB: u64 = 1 << 20;
 /// Under load, damasco (weight 100, the default) goes first; when the machine
 /// is idle the sandbox uses all of the CPU.
 const SANDBOX_CPU_WEIGHT: &str = "50";
-/// Enough for npm, Astro and the agent's tools; stops fork bombs.
-const SANDBOX_PIDS: &str = "512";
+/// Enough for npm, Astro, a development server and the agent's browser,
+/// whose threads count too; stops fork bombs.
+pub const SANDBOX_PIDS: &str = "4096";
 /// Memory the kernel keeps for damasco itself under pressure.
 const DAMASCO_MEMORY_LOW: u64 = 128 * MIB;
 
@@ -27,12 +28,19 @@ const DAMASCO_MEMORY_LOW: u64 = 128 * MIB;
 pub struct Limits {
     pub agent_memory: u64,
     pub build_memory: u64,
+    /// Out of memory, the whole agent group stops; otherwise the kernel
+    /// stops its largest process, such as a build or a browser the agent
+    /// started, and the CLI goes on to read the failure.
+    pub agent_stops_whole: bool,
 }
 
 impl Limits {
     /// Defaults from the machine's memory: 40% for the agent (at most 2 GiB)
     /// and 50% for builds (at most 3 GiB). The configuration may set either.
-    pub fn compute(config: &LimitsConfig, total: u64) -> Result<Self, String> {
+    /// An agent that works in `full` builds, serves and draws pages itself:
+    /// the same share, at most 4 GiB. Agent and build together stay at 90%
+    /// at most, leaving the rest to damasco and the system.
+    pub fn compute(config: &LimitsConfig, total: u64, full: bool) -> Result<Self, String> {
         let pick = |field: &str, value: &Option<String>, share: u64, cap: u64| {
             match value {
             Some(text) => parse_size(text)
@@ -43,9 +51,11 @@ impl Limits {
             None => Ok((total / 100 * share).min(cap)),
         }
         };
+        let agent_cap = if full { 4 * GIB } else { 2 * GIB };
         Ok(Self {
-            agent_memory: pick("agent_memory", &config.agent_memory, 40, 2 * GIB)?,
+            agent_memory: pick("agent_memory", &config.agent_memory, 40, agent_cap)?,
             build_memory: pick("build_memory", &config.build_memory, 50, 3 * GIB)?,
+            agent_stops_whole: !full,
         })
     }
 }
@@ -154,8 +164,10 @@ impl Cgroups {
                 Err(err) => return Err(format!("{}: {err}", dir.display())),
             }
             write(&dir.join("memory.max"), &memory.to_string())?;
-            // Out of memory, the whole group stops, not a random process in it.
-            write(&dir.join("memory.oom.group"), "1")?;
+            // Out of memory, the whole group stops, not a random process in
+            // it; the agent in full keeps the CLI and loses what it started.
+            let whole = name == "build" || limits.agent_stops_whole;
+            write(&dir.join("memory.oom.group"), if whole { "1" } else { "0" })?;
             write(&dir.join("cpu.weight"), SANDBOX_CPU_WEIGHT)?;
             write(&dir.join("pids.max"), SANDBOX_PIDS)?;
             groups.push(dir);
@@ -237,11 +249,18 @@ mod tests {
 
     #[test]
     fn defaults_follow_the_machine_and_have_caps() {
-        let small = Limits::compute(&LimitsConfig::default(), 2 * GIB).unwrap();
+        let small = Limits::compute(&LimitsConfig::default(), 2 * GIB, false).unwrap();
         assert_eq!(small.agent_memory, 2 * GIB / 100 * 40);
         assert_eq!(small.build_memory, 2 * GIB / 100 * 50);
-        let large = Limits::compute(&LimitsConfig::default(), 64 * GIB).unwrap();
+        let large = Limits::compute(&LimitsConfig::default(), 64 * GIB, false).unwrap();
         assert_eq!((large.agent_memory, large.build_memory), (2 * GIB, 3 * GIB));
+        assert!(large.agent_stops_whole);
+        // An agent that works in full builds and draws pages itself.
+        let full = Limits::compute(&LimitsConfig::default(), 64 * GIB, true).unwrap();
+        assert_eq!((full.agent_memory, full.build_memory), (4 * GIB, 3 * GIB));
+        assert!(!full.agent_stops_whole);
+        let small = Limits::compute(&LimitsConfig::default(), 2 * GIB, true).unwrap();
+        assert_eq!(small.agent_memory, 2 * GIB / 100 * 40);
     }
 
     #[test]
@@ -250,14 +269,14 @@ mod tests {
             agent_memory: Some("1G".into()),
             build_memory: None,
         };
-        let limits = Limits::compute(&config, 8 * GIB).unwrap();
+        let limits = Limits::compute(&config, 8 * GIB, true).unwrap();
         assert_eq!(limits.agent_memory, GIB);
         let tiny = LimitsConfig {
             agent_memory: Some("10M".into()),
             build_memory: None,
         };
         assert!(
-            Limits::compute(&tiny, 8 * GIB)
+            Limits::compute(&tiny, 8 * GIB, true)
                 .unwrap_err()
                 .contains("agent_memory")
         );
@@ -271,6 +290,7 @@ mod tests {
         let limits = Limits {
             agent_memory: GIB,
             build_memory: 2 * GIB,
+            agent_stops_whole: false,
         };
         let groups =
             Cgroups::prepare_at(dir.path(), "/system.slice/damasco.service/main", &limits).unwrap();
@@ -279,7 +299,8 @@ mod tests {
         assert_eq!(read("agent/memory.max"), GIB.to_string());
         assert_eq!(read("build/memory.max"), (2 * GIB).to_string());
         assert_eq!(read("build/memory.oom.group"), "1");
-        assert_eq!(read("build/pids.max"), "512");
+        assert_eq!(read("agent/memory.oom.group"), "0");
+        assert_eq!(read("build/pids.max"), SANDBOX_PIDS);
         assert_eq!(read("main/memory.low"), DAMASCO_MEMORY_LOW.to_string());
         assert_eq!(
             groups.procs(Profile::Build),
@@ -293,6 +314,7 @@ mod tests {
         let limits = Limits {
             agent_memory: GIB,
             build_memory: GIB,
+            agent_stops_whole: true,
         };
         let err =
             Cgroups::prepare_at(dir.path(), "/user.slice/session-1.scope", &limits).unwrap_err();

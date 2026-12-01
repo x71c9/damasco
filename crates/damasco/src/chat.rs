@@ -5016,6 +5016,8 @@ read line
                 codex: None,
                 managed: false,
                 codex_managed: false,
+                chromium: None,
+                chromium_managed: false,
             },
             None,
             "/nonexistent/damasco".into(),

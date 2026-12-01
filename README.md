@@ -98,7 +98,7 @@ ask_listen = "127.0.0.1:4099"        # Caddy asks here before getting a certific
 trusted = ["127.0.0.1", "::1"]       # reverse proxies whose X-Forwarded-For is trusted
 
 [limits]
-agent_memory = "2G"                  # default: 40% of the memory, at most 2G
+agent_memory = "4G"                  # default: 40% of the memory, at most 4G (2G without assistant.full)
 build_memory = "3G"                  # default: 50% of the memory, at most 3G
 
 [sandbox]

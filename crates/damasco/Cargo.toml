@@ -23,6 +23,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
 tar = "0.4.46"
+# Only for the headless Chromium, published as a zip archive.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "io-util", "process", "sync", "time", "io-std"] }
 toml = "1.2.1"
 tower = { version = "0.5.3", features = ["util"] }

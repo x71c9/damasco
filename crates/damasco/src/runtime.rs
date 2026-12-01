@@ -1,6 +1,7 @@
 //! Runtimes that run untrusted code inside the sandbox: Node.js, for the
-//! site's builds and the agent's commands, and the CLI of each assistant
-//! (Claude Code, Codex). Only the CLI of the assistant in use is needed.
+//! site's builds and the agent's commands, the CLI of each assistant
+//! (Claude Code, Codex), and a headless Chromium for the agent to look at
+//! the pages it makes. Only the CLI of the assistant in use is needed.
 //!
 //! damasco downloads them itself, at a version fixed in this file and checked
 //! against a SHA-256 also fixed here, into `data_dir/runtimes`. The binary
@@ -23,6 +24,8 @@ use crate::config::RuntimeConfig;
 pub const NODE_VERSION: &str = "26.13.1";
 pub const CLAUDE_VERSION: &str = "2.1.325";
 pub const CODEX_VERSION: &str = "0.170.0";
+/// Chrome for Testing's headless shell, the one Playwright uses.
+pub const CHROMIUM_VERSION: &str = "159.0.8154.6";
 
 /// One file to download for one architecture.
 struct Download {
@@ -49,6 +52,14 @@ impl Arch {
         match self {
             Arch::X64 => "x64",
             Arch::Arm64 => "arm64",
+        }
+    }
+
+    /// The platform of Chrome for Testing.
+    fn chrome(self) -> &'static str {
+        match self {
+            Arch::X64 => "linux64",
+            Arch::Arm64 => "linux-arm64",
         }
     }
 
@@ -107,6 +118,22 @@ fn codex_download(arch: Arch) -> Download {
     }
 }
 
+/// Chrome for Testing's headless shell, checksums computed on the archives
+/// of the version, which Google publishes without digests.
+fn chromium_download(arch: Arch) -> Download {
+    let sha256 = match arch {
+        Arch::X64 => "77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458",
+        Arch::Arm64 => "e1262e9f4f244c441dcb54aa0e9abe4cf7b266ab02dc666fd975bd55aba9b3dc",
+    };
+    Download {
+        url: format!(
+            "https://storage.googleapis.com/chrome-for-testing-public/{CHROMIUM_VERSION}/{0}/chrome-headless-shell-{0}.zip",
+            arch.chrome()
+        ),
+        sha256,
+    }
+}
+
 /// The program Codex runs its tools through ("code mode"), which it looks
 /// for next to its own executable.
 pub const CODEX_HOST: &str = "codex-code-mode-host";
@@ -154,6 +181,12 @@ pub struct Runtimes {
     /// True when damasco downloads Codex, also next to runtimes of the
     /// machine: the configuration names Codex only to use another one.
     pub codex_managed: bool,
+    /// The headless Chromium of the agent, when this installation has one.
+    pub chromium: Option<PathBuf>,
+    /// True when damasco downloads Chromium, as it does Node.js and Claude
+    /// Code: next to runtimes of the machine (NixOS, where the download
+    /// could not run) only the configuration names one.
+    pub chromium_managed: bool,
 }
 
 impl Runtimes {
@@ -161,6 +194,19 @@ impl Runtimes {
     /// runtimes already on the machine. Names without a slash are looked up
     /// in PATH.
     pub fn resolve(config: &RuntimeConfig, data_dir: &Path) -> Result<Self, RuntimeError> {
+        let mut runtimes = Self::resolve_clis(config, data_dir)?;
+        match config.chromium.as_deref() {
+            Some(chromium) => runtimes.chromium = Some(locate(chromium)?),
+            None if runtimes.managed => {
+                runtimes.chromium = Arch::current().map(|arch| managed_chromium(data_dir, arch));
+                runtimes.chromium_managed = runtimes.chromium.is_some();
+            }
+            None => {}
+        }
+        Ok(runtimes)
+    }
+
+    fn resolve_clis(config: &RuntimeConfig, data_dir: &Path) -> Result<Self, RuntimeError> {
         match (&config.node, &config.claude) {
             (None, None) => {
                 let arch = Arch::current().ok_or_else(|| {
@@ -178,6 +224,8 @@ impl Runtimes {
                     codex: Some(managed_codex(data_dir)),
                     managed: true,
                     codex_managed: true,
+                    chromium: None,
+                    chromium_managed: false,
                 })
             }
             (Some(node), Some(claude)) => Ok(Self {
@@ -189,6 +237,8 @@ impl Runtimes {
                 },
                 managed: false,
                 codex_managed: config.codex.is_none() && Arch::current().is_some(),
+                chromium: None,
+                chromium_managed: false,
             }),
             _ => Err(RuntimeError(
                 "[runtimes] needs both node and claude, or neither".into(),
@@ -250,7 +300,16 @@ impl Runtimes {
             };
             versions.push(("codex", told));
         }
+        if let Some(chromium) = self.chromium.as_deref().filter(|c| c.is_file()) {
+            versions.push(("chromium", version(chromium)));
+        }
         versions
+    }
+
+    /// Whether the agent's Chromium is to be downloaded: damasco's own,
+    /// not there yet.
+    pub fn chromium_missing(&self) -> bool {
+        self.chromium_managed && !self.chromium.as_deref().is_some_and(Path::is_file)
     }
 }
 
@@ -259,6 +318,15 @@ fn managed_codex(data_dir: &Path) -> PathBuf {
         .join("runtimes")
         .join(format!("codex-{CODEX_VERSION}"))
         .join("codex")
+}
+
+/// The executable of the managed Chromium, in the folder of its archive.
+fn managed_chromium(data_dir: &Path, arch: Arch) -> PathBuf {
+    data_dir
+        .join("runtimes")
+        .join(format!("chromium-{CHROMIUM_VERSION}"))
+        .join(format!("chrome-headless-shell-{}", arch.chrome()))
+        .join("chrome-headless-shell")
 }
 
 fn locate(value: &str) -> Result<PathBuf, RuntimeError> {
@@ -288,11 +356,12 @@ fn version(executable: &Path) -> Result<String, String> {
 /// its final name only once complete.
 ///
 /// `node` is false next to a Node.js of the machine: then only the CLIs of
-/// `providers` are fetched.
+/// `providers` are fetched. `chromium` fetches the agent's Chromium too.
 pub fn install(
     data_dir: &Path,
     node: bool,
     providers: &[Provider],
+    chromium: bool,
     report: &dyn Fn(&str),
 ) -> Result<Runtimes, RuntimeError> {
     let runtimes = Runtimes::resolve(&RuntimeConfig::default(), data_dir)?;
@@ -357,6 +426,23 @@ pub fn install(
         fs::rename(&file, &runtimes.claude).map_err(|e| err(runtimes.claude.display(), e))?;
     }
 
+    if chromium && runtimes.chromium_missing() {
+        let download = chromium_download(arch);
+        report(&format!("downloading Chromium {CHROMIUM_VERSION}"));
+        let archive = staging.join("chromium.zip");
+        fetch(&download, &archive)?;
+        let unpacked = staging.join("chromium");
+        let _ = fs::remove_dir_all(&unpacked);
+        let file = fs::File::open(&archive).map_err(|e| err(archive.display(), e))?;
+        zip::ZipArchive::new(io::BufReader::new(file))
+            .and_then(|mut zip| zip.extract(&unpacked))
+            .map_err(|e| err(archive.display(), e))?;
+        let target = root.join(format!("chromium-{CHROMIUM_VERSION}"));
+        let _ = fs::remove_dir_all(&target);
+        fs::rename(&unpacked, &target).map_err(|e| err(target.display(), e))?;
+        let _ = fs::remove_file(&archive);
+    }
+
     let _ = fs::remove_dir(&staging);
     Ok(runtimes)
 }
@@ -419,6 +505,12 @@ mod tests {
                 .claude
                 .ends_with(format!("claude-{CLAUDE_VERSION}/claude"))
         );
+        assert!(runtimes.chromium_managed);
+        let chromium = runtimes.chromium.unwrap();
+        assert!(chromium.starts_with(format!(
+            "/var/lib/damasco/runtimes/chromium-{CHROMIUM_VERSION}"
+        )));
+        assert!(chromium.ends_with("chrome-headless-shell"));
     }
 
     #[test]
@@ -427,16 +519,32 @@ mod tests {
             node: Some("/usr/bin/node".into()),
             claude: None,
             codex: None,
+            chromium: None,
         };
         assert!(Runtimes::resolve(&half, Path::new("/tmp")).is_err());
         let both = RuntimeConfig {
             node: Some("/usr/bin/node".into()),
             claude: Some("/usr/bin/claude".into()),
             codex: None,
+            chromium: Some("/usr/bin/chromium".into()),
         };
         let runtimes = Runtimes::resolve(&both, Path::new("/tmp")).unwrap();
         assert!(!runtimes.managed);
         assert_eq!(runtimes.claude, Path::new("/usr/bin/claude"));
+        assert_eq!(
+            runtimes.chromium.as_deref(),
+            Some(Path::new("/usr/bin/chromium"))
+        );
+        assert!(!runtimes.chromium_managed);
+        // Next to runtimes of the machine, no browser unless one is named:
+        // the one damasco downloads may not run there (NixOS).
+        let without = RuntimeConfig {
+            chromium: None,
+            ..both
+        };
+        let runtimes = Runtimes::resolve(&without, Path::new("/tmp")).unwrap();
+        assert_eq!(runtimes.chromium, None);
+        assert!(!runtimes.chromium_missing());
     }
 
     #[test]
@@ -446,6 +554,7 @@ mod tests {
                 node_download(arch),
                 claude_download(arch),
                 codex_download(arch),
+                chromium_download(arch),
             ] {
                 assert_eq!(download.sha256.len(), 64);
                 assert!(download.sha256.chars().all(|c| c.is_ascii_hexdigit()));

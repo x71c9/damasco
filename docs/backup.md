@@ -22,7 +22,7 @@ The commands below name the default installation. For a named one, such as `blog
 | `sites/<id>/build/` | Output of the last builds | Optional, rebuilt from `site/` |
 | `sites/<id>/site/node_modules/` | Packages of the site | Optional, installed again by the next build |
 | `agent/` | Homes of the assistants: sign-ins, API keys, CLI session histories | Yes, encrypted, or left out (see below) |
-| `runtimes/` | Node.js, Claude Code and Codex in the versions damasco pins | No, downloaded again when missing |
+| `runtimes/` | Node.js, Claude Code, Codex and the agent's Chromium in the versions damasco pins | No, downloaded again when missing |
 | `backups/`, `sites/<id>/backups/` | Copies of the databases taken before migrations | Optional |
 
 `<id>` is the identifier of the site, which never changes; `installation.db` maps each one to its slug and name. The `backups/` directories protect against a failed upgrade on the same machine. They are not a backup: they sit on the same disk and hold only the databases.

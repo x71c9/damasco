@@ -236,18 +236,30 @@ impl Environment {
             &instructions,
         );
         let locked_in_site = crate::policy::locked_in_site(&self.policy, provider);
+        // In full the CLI keeps its own settings in the home, as in a
+        // terminal; otherwise damasco mounts its copy over them.
+        let full = crate::policy::full(&self.policy);
+        let mount_settings = provider == Provider::Claude && !full;
         // The home and the site are the agent's: a link left where a mount
-        // goes would move the mount, and the lock with it.
+        // goes would move the mount, and the lock with it. A folder where a
+        // file goes, or a file where a folder goes (left in full, where these
+        // places are the CLI's, for a later run without it), would stop the
+        // mount: it is set aside. The files damasco itself reads and writes
+        // in the home, Claude's settings and Codex's configuration, too.
         let mounts = state
             .iter()
             .chain(&locked)
-            .map(|(_, path)| *path)
-            .chain((provider == Provider::Claude).then_some(SETTINGS));
-        for path in mounts {
-            crate::confined::clear_way(&home, path).map_err(|e| format!("~/{path}: {e}"))?;
+            .map(|(source, path)| (*path, source.is_dir()))
+            .chain((provider == Provider::Claude).then_some((SETTINGS, false)))
+            .chain((provider == Provider::Codex && full).then_some((CODEX_CONFIG, false)));
+        for (path, folder) in mounts {
+            crate::confined::clear_way(&home, path)
+                .and_then(|()| crate::confined::set_aside(&home, path, folder))
+                .map_err(|e| format!("~/{path}: {e}"))?;
         }
-        for (_, path) in &locked_in_site {
+        for (source, path) in &locked_in_site {
             crate::confined::clear_way(&self.site, path)
+                .and_then(|()| crate::confined::set_aside(&self.site, path, source.is_dir()))
                 .map_err(|e| format!("/site/{path}: {e}"))?;
         }
         if self.site.join(".git").is_dir() {
@@ -256,7 +268,7 @@ impl Environment {
                 .and_then(|()| crate::confined::make_dir(&self.site, ".damasco", 0o777))
                 .map_err(|e| format!("/site/.damasco: {e}"))?;
         }
-        if provider == Provider::Claude {
+        if mount_settings {
             // The CLI's settings apply to every site: a session reads them,
             // never changes them. damasco keeps them in its data directory,
             // where no session reaches (the home is the agent's: a session
@@ -266,7 +278,26 @@ impl Environment {
             crate::confined::write(&self.state, SETTINGS_COPY, &settings, 0o600)
                 .map_err(|e| format!("{SETTINGS_COPY}: {e}"))?;
             locked.push((self.state.join(SETTINGS_COPY), SETTINGS));
+        } else if provider == Provider::Claude {
+            share_settings(self.data_dir(), &home)?;
+        } else if full {
+            trust_codex_site(&home)?;
         }
+        // In full damasco's MCP server comes with the command line, next to
+        // the CLI's own servers; not to its subcommands, such as `auth`.
+        let mcp_config = format!(
+            "{}/{}",
+            crate::policy::IN_SANDBOX,
+            crate::policy::MCP_CONFIG
+        );
+        let mut args = args.to_vec();
+        if provider == Provider::Claude
+            && full
+            && args.first().is_none_or(|first| first.starts_with('-'))
+        {
+            args.extend(["--mcp-config", &mcp_config]);
+        }
+        let launcher = crate::policy::chromium_launcher(self.data_dir());
         let sandbox = Sandbox {
             profile: Profile::Agent,
             bwrap,
@@ -286,6 +317,8 @@ impl Environment {
                 attachments: Some(attachments),
                 locked,
                 locked_in_site,
+                // The browser goes with the rules that tell how to use it.
+                launcher: full.then_some(launcher.as_path()),
             }),
             cgroup: self.cgroup.as_deref(),
         };
@@ -595,9 +628,10 @@ impl Account {
             let data_dir = self.data_dir.clone();
             let node = runtimes.managed;
             tokio::task::spawn_blocking(move || {
-                let outcome = crate::runtime::install(&data_dir, node, &[provider], &|step| {
-                    eprintln!("damasco: {step}")
-                });
+                let outcome =
+                    crate::runtime::install(&data_dir, node, &[provider], false, &|step| {
+                        eprintln!("damasco: {step}")
+                    });
                 if let Err(err) = outcome {
                     eprintln!("damasco: {} not installed: {err}", provider.name());
                 }
@@ -1184,6 +1218,8 @@ const KEY_FILE: &str = ".claude/damasco-api-key";
 const KEY_HELPER: &str = "cat /home/agent/.claude/damasco-api-key";
 /// Where Claude Code reads its settings, in its home.
 const SETTINGS: &str = ".claude/settings.json";
+/// Where Codex reads its configuration, in its home.
+const CODEX_CONFIG: &str = ".codex/config.toml";
 /// The settings damasco keeps for it, in the data directory.
 const SETTINGS_KEPT: &str = "claude-settings.json";
 /// The copy of them that is mounted, in the site's state.
@@ -1275,6 +1311,60 @@ fn kept_settings(data_dir: &Path, home: &Path) -> Result<Vec<u8>, String> {
     crate::confined::read(data_dir, SETTINGS_KEPT).map_err(|e| format!("{SETTINGS_KEPT}: {e}"))
 }
 
+/// The CLI's settings in the home, where it changes them as in a terminal,
+/// with the key's helper as damasco keeps it in `data_dir`.
+fn share_settings(data_dir: &Path, home: &Path) -> Result<(), String> {
+    let kept: serde_json::Value =
+        serde_json::from_slice(&kept_settings(data_dir, home)?).unwrap_or_default();
+    // No file, or the empty one where damasco's copy was mounted before: no
+    // settings of the CLI's own yet. Settings that cannot be read are left
+    // as they are.
+    let text = match crate::confined::read_to_string(home, SETTINGS) {
+        Ok(text) => Some(text).filter(|text| !text.trim().is_empty()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Ok(()),
+    };
+    let mut settings: serde_json::Value = match &text {
+        Some(text) => match serde_json::from_str(text) {
+            Ok(settings @ serde_json::Value::Object(_)) => settings,
+            // Settings the CLI cannot read either: left as they are.
+            _ => return Ok(()),
+        },
+        None => serde_json::json!({}),
+    };
+    let before = settings.clone();
+    match kept.get("apiKeyHelper") {
+        Some(helper) => settings["apiKeyHelper"] = helper.clone(),
+        None if settings["apiKeyHelper"] == KEY_HELPER => {
+            settings
+                .as_object_mut()
+                .map(|map| map.remove("apiKeyHelper"));
+        }
+        None => {}
+    }
+    if settings == before && text.is_some() {
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    crate::confined::write(home, SETTINGS, text.as_bytes(), 0o600)
+        .map_err(|e| format!("~/{SETTINGS}: {e}"))
+}
+
+/// Codex's own configuration in the home, as in a terminal, with `/site`
+/// trusted so that Codex opens it without asking.
+fn trust_codex_site(home: &Path) -> Result<(), String> {
+    let text = match crate::confined::read_to_string(home, CODEX_CONFIG) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("~/{CODEX_CONFIG}: {e}")),
+    };
+    match codex::trust_site(&text) {
+        Some(text) => crate::confined::write(home, CODEX_CONFIG, text.as_bytes(), 0o600)
+            .map_err(|e| format!("~/{CODEX_CONFIG}: {e}")),
+        None => Ok(()),
+    }
+}
+
 /// Changes the CLI's settings kept in `data_dir`, keeping the rest.
 fn edit_settings(
     data_dir: &Path,
@@ -1329,6 +1419,8 @@ pub fn idle() -> Arc<Account> {
                 codex: None,
                 managed: false,
                 codex_managed: false,
+                chromium: None,
+                chromium_managed: false,
             },
             None,
             PathBuf::from("/nonexistent/damasco"),
@@ -1417,6 +1509,53 @@ mod tests {
         let settings: serde_json::Value =
             serde_json::from_slice(&kept_settings(data_dir, &home).unwrap()).unwrap();
         assert_eq!(settings, serde_json::json!({}));
+    }
+
+    #[test]
+    fn in_full_the_settings_are_the_cli_s_with_damasco_s_key_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data_dir, home) = (dir.path(), dir.path().join("agent/claude"));
+        let home_settings = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(home.join(SETTINGS)).unwrap()).unwrap()
+        };
+        std::fs::create_dir_all(&home).unwrap();
+        // No settings yet: the file is made.
+        share_settings(data_dir, &home).unwrap();
+        assert_eq!(home_settings(), serde_json::json!({}));
+        // The empty file left where damasco's copy was mounted gets the
+        // key's helper: an installation signed in with a key stays so.
+        std::fs::write(home.join(SETTINGS), "").unwrap();
+        edit_settings(data_dir, &home, |s| s["apiKeyHelper"] = KEY_HELPER.into()).unwrap();
+        share_settings(data_dir, &home).unwrap();
+        assert_eq!(
+            home_settings(),
+            serde_json::json!({"apiKeyHelper": KEY_HELPER})
+        );
+        // The CLI's own settings stay; the key's helper is damasco's.
+        std::fs::write(
+            home.join(SETTINGS),
+            r#"{"enabledPlugins":{"x@y":true},"apiKeyHelper":"cat /tmp/other"}"#,
+        )
+        .unwrap();
+        edit_settings(data_dir, &home, |s| s["apiKeyHelper"] = KEY_HELPER.into()).unwrap();
+        share_settings(data_dir, &home).unwrap();
+        assert_eq!(home_settings()["enabledPlugins"]["x@y"], true);
+        assert_eq!(home_settings()["apiKeyHelper"], KEY_HELPER);
+        // Without a key, damasco's helper goes away.
+        edit_settings(data_dir, &home, |s| {
+            s.as_object_mut().unwrap().remove("apiKeyHelper");
+        })
+        .unwrap();
+        share_settings(data_dir, &home).unwrap();
+        assert!(home_settings()["apiKeyHelper"].is_null());
+        assert_eq!(home_settings()["enabledPlugins"]["x@y"], true);
+        // Settings that are not JSON are left as they are.
+        std::fs::write(home.join(SETTINGS), "{ not json").unwrap();
+        share_settings(data_dir, &home).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join(SETTINGS)).unwrap(),
+            "{ not json"
+        );
     }
 
     #[test]

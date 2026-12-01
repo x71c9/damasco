@@ -37,7 +37,11 @@ self:
       "www.a.test"
       "b.test"
     ];
-    environment.systemPackages = [ pkgs.curl ];
+    # bwrap for sandbox-run, outside the service that has it.
+    environment.systemPackages = [
+      pkgs.curl
+      pkgs.bubblewrap
+    ];
   };
 
   testScript = ''
@@ -67,6 +71,21 @@ self:
     with subtest("the sandbox works inside both services"):
         machine.wait_until_succeeds("journalctl -u damasco -o cat | grep 'environment ready for the sandbox'")
         machine.wait_until_succeeds("journalctl -u damasco-blog -o cat | grep 'environment ready for the sandbox'")
+
+    with subtest("the agent's browser draws a page inside the sandbox"):
+        machine.succeed("mkdir -p /tmp/browser/site /tmp/browser/home")
+        machine.succeed("echo '<h1>damasco</h1>' > /tmp/browser/site/index.html")
+        machine.succeed("chown -R damasco:damasco /tmp/browser")
+        code, shot = machine.execute(
+            "runuser -u damasco -- damasco --config /etc/damasco/damasco.toml sandbox-run "
+            + "--profile agent --site /tmp/browser/site --home /tmp/browser/home -- "
+            + "sh -c 'chromium --headless --screenshot=/site/page.png file:///site/index.html && echo \"$CHROMIUM\"' 2>&1"
+        )
+        assert code == 0, shot
+        assert "/opt/chromium/chromium" in shot, shot
+        # A browser's own requests are refused without asking anyone.
+        assert "not in the allowlist" not in shot, shot
+        machine.succeed("test -s /tmp/browser/site/page.png")
 
     with subtest("the owner's link signs in"):
         # As root, the command acts as the installation's user: what it

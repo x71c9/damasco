@@ -48,7 +48,7 @@ const SYSTEM_DIRS: &[&str] = &[
 ];
 
 /// Files of /etc that programs need without revealing the machine: TLS
-/// certificates, time zones, name service switch, locale aliases.
+/// certificates, time zones, name service switch, locale aliases, fonts.
 const ETC_ENTRIES: &[&str] = &[
     "/etc/ssl",
     "/etc/ca-certificates",
@@ -58,6 +58,9 @@ const ETC_ENTRIES: &[&str] = &[
     "/etc/zoneinfo",
     "/etc/nsswitch.conf",
     "/etc/locale.alias",
+    // Fonts, for the pages the agent's browser draws.
+    "/etc/fonts",
+    "/etc/static/fonts",
 ];
 
 pub struct Sandbox<'a> {
@@ -93,6 +96,8 @@ const SOCKET_IN_SANDBOX: &str = "/run/damasco/proxy.sock";
 pub const HOOKS_IN_SANDBOX: &str = "/run/damasco/hooks.sock";
 
 const NODE_DIR: &str = "/opt/node";
+/// The folder of the agent's headless Chromium.
+const CHROMIUM_DIR: &str = "/opt/chromium";
 
 /// The CLI of the assistant in use, with the rules it cannot change.
 pub struct Cli<'a> {
@@ -112,6 +117,9 @@ pub struct Cli<'a> {
     pub locked: Vec<(PathBuf, &'static str)>,
     /// The same over the site, by their path in the site.
     pub locked_in_site: Vec<(PathBuf, &'static str)>,
+    /// damasco's launcher of the headless Chromium
+    /// (`policy::chromium_launcher`): without it the agent has no browser.
+    pub launcher: Option<&'a Path>,
 }
 
 impl Cli<'_> {
@@ -209,6 +217,39 @@ impl Sandbox<'_> {
             .ok_or_else(|| std::io::Error::other("node is not inside a bin directory"))?;
         a.flag("--ro-bind").arg(node_home).arg(NODE_DIR);
         let cli = self.cli.as_ref().filter(|_| self.profile == Profile::Agent);
+        // The agent's browser, once there: the folder around it as resolved
+        // (a link such as /usr/bin/google-chrome leads out of its own
+        // folder), started through damasco's launcher, which is what the
+        // agent sees.
+        let launcher = cli
+            .and_then(|cli| cli.launcher)
+            .filter(|launcher| launcher.is_file());
+        let chromium = self
+            .runtimes
+            .chromium
+            .as_deref()
+            .filter(|_| launcher.is_some())
+            .filter(|chromium| chromium.is_file())
+            .map(std::fs::canonicalize)
+            .transpose()?;
+        let chromium = match (&chromium, launcher) {
+            (Some(chromium), Some(launcher)) => {
+                let (Some(dir), Some(name)) = (chromium.parent(), chromium.file_name()) else {
+                    return Err(std::io::Error::other("chromium is not inside a directory"));
+                };
+                a.flag("--ro-bind")
+                    .arg(dir)
+                    .arg(format!("{CHROMIUM_DIR}/browser"));
+                a.flag("--ro-bind")
+                    .arg(launcher)
+                    .arg(format!("{CHROMIUM_DIR}/chromium"));
+                a.flag("--setenv")
+                    .arg("DAMASCO_BROWSER")
+                    .arg(format!("{CHROMIUM_DIR}/browser/{}", name.to_string_lossy()));
+                Some(format!("{CHROMIUM_DIR}/chromium"))
+            }
+            _ => None,
+        };
         if let Some(cli) = cli {
             let executable = std::fs::canonicalize(cli.executable)?;
             a.flag("--ro-bind").arg(&executable).arg(format!(
@@ -290,9 +331,31 @@ impl Sandbox<'_> {
 
         // /run/current-system/sw/bin holds the system tools on NixOS.
         let cli_dir = cli.map(|cli| format!("{}:", cli.dir())).unwrap_or_default();
+        let chromium_dir = chromium
+            .as_ref()
+            .map(|_| format!("{CHROMIUM_DIR}:"))
+            .unwrap_or_default();
         let path = format!(
-            "{NODE_DIR}/bin:{cli_dir}/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin"
+            "{NODE_DIR}/bin:{cli_dir}{chromium_dir}/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin"
         );
+        if let Some(chromium) = &chromium {
+            // The names the usual tools look for a browser by; the packages
+            // that would download one of their own do not.
+            for key in [
+                "CHROMIUM",
+                "CHROME_PATH",
+                "PUPPETEER_EXECUTABLE_PATH",
+                "PLAYWRIGHT_MCP_EXECUTABLE_PATH",
+            ] {
+                a.flag("--setenv").arg(key).arg(chromium);
+            }
+            for key in [
+                "PUPPETEER_SKIP_DOWNLOAD",
+                "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD",
+            ] {
+                a.flag("--setenv").arg(key).arg("1");
+            }
+        }
         for (key, value) in [
             ("PATH", path.as_str()),
             ("HOME", home),
@@ -459,6 +522,8 @@ mod tests {
             codex: None,
             managed: false,
             codex_managed: false,
+            chromium: None,
+            chromium_managed: false,
         };
         Some((dir, site, home, runtimes, bwrap))
     }
@@ -487,6 +552,8 @@ mod tests {
             codex: None,
             managed: false,
             codex_managed: false,
+            chromium: None,
+            chromium_managed: false,
         };
         let cli = Cli {
             provider: Provider::Claude,
@@ -502,6 +569,7 @@ mod tests {
                 ".claude/CLAUDE.md",
             )],
             locked_in_site: Vec::new(),
+            launcher: None,
         };
         let sandbox = Sandbox {
             profile: Profile::Agent,
@@ -554,6 +622,8 @@ mod tests {
             codex: None,
             managed: false,
             codex_managed: false,
+            chromium: None,
+            chromium_managed: false,
         };
         let sandbox = Sandbox {
             profile: Profile::Build,
@@ -586,6 +656,8 @@ mod tests {
             codex: None,
             managed: false,
             codex_managed: false,
+            chromium: None,
+            chromium_managed: false,
         };
         let sandbox = Sandbox {
             profile: Profile::Build,
@@ -618,6 +690,8 @@ mod tests {
             codex: None,
             managed: false,
             codex_managed: false,
+            chromium: None,
+            chromium_managed: false,
         };
         let sandbox = Sandbox {
             profile: Profile::Build,

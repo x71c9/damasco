@@ -25,6 +25,18 @@ pub const AGENT_ALLOW: &[&str] = &["registry.npmjs.org"];
 /// Hosts a build may reach: only the npm registry.
 pub const BUILD_ALLOW: &[&str] = &["registry.npmjs.org"];
 
+/// Hosts a browser calls by itself (its components, updates and network
+/// time), which no site needs: refused without asking anyone, so that a
+/// look at a page does not fill the chat with questions.
+const BROWSER_SERVICES: &[&str] = &[
+    "gvt1.com",
+    "*.gvt1.com",
+    "update.googleapis.com",
+    "clients2.google.com",
+    "optimizationguide-pa.googleapis.com",
+    "safebrowsing.googleapis.com",
+];
+
 /// Decides on a host outside the allowlist; true lets the connection go on.
 /// It may wait, for example for a person to answer in the chat.
 pub type Approve =
@@ -167,6 +179,9 @@ async fn handle(
     if !is_hostname(host) {
         return reply(reader, "400 Bad Request", "expected a hostname").await;
     }
+    if !allow.allows(host) && Allowlist::new(BROWSER_SERVICES).allows(host) {
+        return reply(reader, "403 Forbidden", "host not allowed").await;
+    }
     if !allow.allows(host) {
         let approved = match approve {
             Some(approve) => approve(host.to_string()).await,
@@ -292,6 +307,9 @@ mod tests {
         assert_eq!(body(approved), "address not public");
         let odd = full(&socket, "CONNECT bad_host!:443 HTTP/1.1\r\n\r\n").await;
         assert_eq!(body(odd), "expected a hostname");
+        // A browser's own services are refused without asking.
+        let browser = full(&socket, "CONNECT redirector.gvt1.com:443 HTTP/1.1\r\n\r\n").await;
+        assert_eq!(body(browser), "host not allowed");
         assert_eq!(*asked.lock().unwrap(), ["evil.example", "localhost"]);
         server.abort();
     }

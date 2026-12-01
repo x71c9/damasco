@@ -10,11 +10,11 @@ damasco is a single binary that runs as a systemd service on a Linux server. The
 | systemd | 254 | Needed for `DelegateSubgroup=`. Debian 13, Ubuntu 24.04, Fedora 40, Arch Linux, openSUSE Tumbleweed and Raspberry Pi OS based on Debian 13 qualify; Debian 12, Raspberry Pi OS based on Debian 12, Ubuntu 22.04 and RHEL 9 do not |
 | cgroups | v2 (unified hierarchy) | The default on every distribution listed above |
 | User namespaces | Available to unprivileged users | On Ubuntu 23.10 and later the installer adds an AppArmor profile for bubblewrap |
-| Memory | 2 GB, 4 GB recommended | By default the agent may use 40% of the memory (at most 2 GiB) and a build 50% (at most 3 GiB). One agent turn and one build run at a time per installation, whatever the number of sites |
-| Disk | 5 GB free | Runtimes downloaded on first use (Node.js, Claude Code, Codex: several hundred MB together); for each site, its `node_modules`, published releases and media. The panel warns under 2 GiB free |
+| Memory | 2 GB, 4 GB recommended | By default the agent may use 40% of the memory (at most 4 GiB with `assistant.full`, 2 GiB without) and a build 50% (at most 3 GiB). One agent turn and one build run at a time per installation, whatever the number of sites |
+| Disk | 5 GB free | Runtimes downloaded on first use (Node.js, Claude Code, Codex and, with `assistant.full`, the agent's headless Chromium: about 1 GB together); for each site, its `node_modules`, published releases and media. The panel warns under 2 GiB free |
 | Network | Outbound HTTPS | Runtime downloads, the assistant's API, npm |
 
-The installer installs `bubblewrap`, `git`, `ca-certificates` and `libatomic` (needed by the Node.js that damasco downloads) when missing, through `apt-get`, `dnf`, `pacman` or `zypper`.
+The installer installs `bubblewrap`, `git`, `ca-certificates`, `libatomic` (needed by the Node.js that damasco downloads) and the libraries and fonts of the agent's headless Chromium (NSS, ATK, X11, GBM, ALSA, fontconfig, Liberation) when missing, through `apt-get`, `dnf`, `pacman` or `zypper`.
 
 Installation is tested before each release on Ubuntu 24.04 (x86_64 and aarch64), and by hand on Debian 13 and Fedora 45 with SELinux enforcing. The aarch64 builds of damasco, Node.js, Claude Code and Codex are compatible with kernels using 16K pages, such as the one of the Raspberry Pi 5: their segments are aligned to 64K and their allocators do not assume 4K pages.
 
@@ -50,7 +50,7 @@ The installer, in order:
 
 1. checks the architecture and the version of systemd;
 2. downloads `damasco-<arch>-linux.tar.gz` and `SHA256SUMS` from the release and verifies the checksum;
-3. installs the missing packages (`bubblewrap`, `git`, `ca-certificates`, `libatomic`);
+3. installs the missing packages (`bubblewrap`, `git`, `ca-certificates`, `libatomic`, the libraries of the headless Chromium);
 4. writes the files listed below, keeping an existing configuration;
 5. creates the `damasco` system user, enables `damasco.socket` and `damasco.service`;
 6. starts the service, waits until it listens, and shows the result of the environment checks the service ran at start;
@@ -129,6 +129,7 @@ On NixOS the installer does not apply: units and users belong in the system conf
 | `services.damasco.instances.<name>` | `{ }` | More installations, each with `panelDomain`, `port` (required), `askPort` and `settings` |
 | `services.damasco.nodejs` | `nodejs_26` | Node.js, from the nixpkgs of the system |
 | `services.damasco.claudeCode` | the flake's | Claude Code, from the nixpkgs of the damasco flake |
+| `services.damasco.chromium` | `chromium` | The agent's headless browser, from the nixpkgs of the system; `null` leaves the agent without one. The module also turns on fontconfig and the default fonts |
 | `services.damasco.package` | the flake's | The damasco package |
 
 The module creates the same names and paths as the installer: `damasco.service` with the user `damasco`, `/etc/damasco/damasco.toml` and `/var/lib/damasco`; for `instances.blog`, `damasco-blog.service`, `/etc/damasco-blog/damasco.toml` and `/var/lib/damasco-blog`. The rest of this guide applies as it is, apart from these differences:
@@ -290,14 +291,16 @@ The port is then reachable from the network: a firewall must restrict it to the 
 | `domains.ask_listen` | | Loopback address where Caddy asks whether a name is served (`GET /ask?domain=<name>`: 200 or 403), before getting its certificate. Unset: names go into the proxy by hand |
 | `proxy.trusted` | `["127.0.0.1", "::1"]` | Addresses whose client header is trusted |
 | `proxy.header` | `"x-forwarded-for"` | Header that carries the client address |
-| `limits.agent_memory` | 40% of memory, at most 2G | Memory ceiling of the agent, for example `"1536M"` |
+| `limits.agent_memory` | 40% of memory, at most 4G (2G without `assistant.full`) | Memory ceiling of the agent, for example `"1536M"`. With `assistant.full`, running out of memory stops one process, usually the largest (a build, a browser), instead of the whole group |
 | `limits.build_memory` | 50% of memory, at most 3G | Memory ceiling of a build |
 | `sandbox.build_allow` | `[]` | Hosts the builds may reach on top of the built-in ones, for example `"*.githubusercontent.com"` |
-| `sandbox.agent_allow` | `[]` | Hosts the agent may reach on top of the built-in ones |
+| `sandbox.agent_allow` | `[]` | Hosts the agent may reach on top of the built-in ones. The services a browser calls by itself (Google's components, updates and network time) are refused without asking anyone, unless listed here |
 | `sites.single` | `false` | One site only: the panel offers no new site and the server refuses one. The owner cannot change it; set by whoever runs the server, for example for an installation given to a client |
 | `assistant.connectors` | `true` | The connectors of the Claude account the assistant signs in with (the services added at claude.ai, such as Google Drive) and its artifacts, design systems included. The assistant asks in the chat before using each one the first time; Settings › Assistant lists those allowed. `false` keeps them all away |
+| `assistant.full` | `true` | The assistant works as its CLI does in a terminal: technical replies, builds and development servers in the sandbox, a headless Chromium to look at the pages, and its own MCP servers, permissions, hooks, skills, plugins and settings (`~/.claude`, `~/.codex`, the site's `.codex`), shared by every site of the installation. Codex keeps approvals on request and damasco's sandbox, and its account's apps, its own browser and computer use off. `false` gives the rules for people who are not technical (plain words, no builds or development servers from the chat) and a home no session can change |
+| `runtimes.chromium` | | The agent's headless Chromium, used instead of the one damasco downloads (on NixOS, the module sets it) |
 
-Without a `[runtimes]` section damasco downloads and manages Node.js, Claude Code and Codex in fixed versions under the data directory.
+Without a `[runtimes]` section damasco downloads and manages Node.js, Claude Code and Codex in fixed versions under the data directory, and, with `assistant.full`, Chrome for Testing's headless shell for the agent. With `[runtimes]` naming Node.js and Claude Code, the agent has a browser only through `runtimes.chromium`.
 
 ## Checking the machine
 
