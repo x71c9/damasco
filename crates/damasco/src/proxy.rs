@@ -33,6 +33,7 @@ const BROWSER_SERVICES: &[&str] = &[
     "*.gvt1.com",
     "update.googleapis.com",
     "clients2.google.com",
+    "android.clients.google.com",
     "optimizationguide-pa.googleapis.com",
     "safebrowsing.googleapis.com",
 ];
