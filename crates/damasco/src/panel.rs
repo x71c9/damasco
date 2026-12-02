@@ -1438,12 +1438,12 @@ async fn agent_logout(
     }
 }
 
-/// Makes another assistant the one in use, once it is signed in. The chat
-/// starts a new conversation; the site, its versions and the other
-/// assistant's sign-in stay as they are.
+/// Makes another assistant the one in use, once it is signed in, for every
+/// site of the installation. The chat of each started site begins a new
+/// conversation; the sites, their versions and the other assistant's
+/// sign-in stay as they are.
 async fn agent_use(
     State(state): State<PanelState>,
-    Extension(site): Extension<Arc<SiteRuntime>>,
     Extension(person): Extension<Person>,
     Json(body): Json<ProviderBody>,
 ) -> Response {
@@ -1456,8 +1456,11 @@ async fn agent_use(
     if from == provider {
         return Json(state.account.status_of(provider).await).into_response();
     }
-    if let Err(message) = site.chat.check_switch() {
-        return error(StatusCode::CONFLICT, message);
+    let sites = state.registry.all_loaded();
+    for site in &sites {
+        if let Err(message) = site.chat.check_switch() {
+            return error(StatusCode::CONFLICT, message);
+        }
     }
     let status = state.account.status_of(provider).await;
     if !status.signed_in {
@@ -1475,7 +1478,9 @@ async fn agent_use(
         return error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
     }
     environment.set_active(provider);
-    site.chat.switched().await;
+    for site in &sites {
+        site.chat.switched().await;
+    }
     let subject = format!("assistant:{}>{}", from.id(), provider.id());
     let actor = person.id;
     let _ = state
@@ -3356,6 +3361,24 @@ mod tests {
             sites.body[0]["preview_host"],
             "main.preview.panel.example.com"
         );
+    }
+
+    /// The assistant is chosen for the whole installation: the route has no
+    /// site, and the handler must not ask for one.
+    #[tokio::test]
+    async fn choosing_the_assistant_needs_no_site() {
+        let (app, token) = panel();
+        let cookie = sign_up(&app, &token).await;
+        let reply = send(
+            &app,
+            "POST",
+            "/api/agent/use",
+            Some(&cookie),
+            Some(json!({ "provider": "nope" })),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+        assert_eq!(reply.body["error"], "this assistant is not available");
     }
 
     #[tokio::test]

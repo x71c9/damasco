@@ -100,7 +100,14 @@ impl Provider {
                 // The content of artifacts, read with Claude Code's Artifact tool.
                 "*.claudeusercontent.com",
             ],
-            Provider::Codex => &["*.openai.com", "chatgpt.com", "*.chatgpt.com"],
+            Provider::Codex => &[
+                "*.openai.com",
+                "chatgpt.com",
+                "*.chatgpt.com",
+                // OpenAI's storage of account files, which Codex reaches
+                // during a turn: the counterpart of claudeusercontent.com.
+                "*.oaiusercontent.com",
+            ],
         }
     }
 }
