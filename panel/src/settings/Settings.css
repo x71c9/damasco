@@ -80,10 +80,20 @@
   margin: 0;
 }
 
+/* The name links to the project's site: it reads as text until hovered. */
 .version-name {
+  align-self: flex-start;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.35;
+  color: inherit;
+  text-decoration: none;
+}
+
+.version-name:hover,
+.version-name:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .version-line,

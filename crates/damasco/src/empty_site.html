@@ -18,11 +18,15 @@
   .dot { fill: #1e1912; }
   h1 { margin: 20px 0 6px; font-size: 17px; font-weight: 600; }
   p { margin: 0; color: #62574a; }
+  footer { position: fixed; bottom: 20px; left: 0; right: 0; font-size: 13px; }
+  footer a { color: #62574a; text-decoration: none; }
+  footer a:hover { color: #1e1912; text-decoration: underline; text-underline-offset: 3px; }
   @media (prefers-color-scheme: dark) {
     body { background: #15120e; color: #f2e8d8; }
     .p { fill: #3d352b; }
     .dot { fill: #f2e8d8; }
-    p { color: #ada290; }
+    p, footer a { color: #ada290; }
+    footer a:hover { color: #f2e8d8; }
   }
 </style>
 </head>
@@ -32,5 +36,6 @@
   <h1>{title}</h1>
   <p>{text}</p>
 </main>
+{footer}
 </body>
 </html>

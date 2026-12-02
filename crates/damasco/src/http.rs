@@ -156,8 +156,10 @@ async fn site(releases: &std::path::Path, request: Request) -> Response {
     serve_release(
         &releases.join("live"),
         request,
-        "This site is not published yet",
-        "It appears here once it is published from the panel.",
+        visitor_page(
+            "This site is not published yet",
+            "It appears here once it is published from the panel.",
+        ),
     )
     .await
 }
@@ -223,7 +225,7 @@ async fn preview_page(state: &Preview, request: Request) -> Response {
     if !allowed {
         let mut response = (
             StatusCode::UNAUTHORIZED,
-            empty_site(
+            visitor_page(
                 "This preview is private",
                 "Open it from the panel of the site: it shows changes that are not online yet.",
             ),
@@ -241,8 +243,10 @@ async fn preview_page(state: &Preview, request: Request) -> Response {
     let response = serve_release(
         &state.releases.join("preview"),
         request,
-        "This site is empty",
-        "The preview shows the site as soon as the assistant builds its first version.",
+        empty_site(
+            "This site is empty",
+            "The preview shows the site as soon as the assistant builds its first version.",
+        ),
     )
     .await;
     with_frame_script(response).await
@@ -344,7 +348,7 @@ async fn enter(state: &Preview, query: &str) -> Response {
     let Some(session) = session else {
         return (
             StatusCode::FORBIDDEN,
-            empty_site(
+            visitor_page(
                 "This link has expired",
                 "Links to the preview work once, for a minute. Open the preview again from the panel.",
             ),
@@ -383,15 +387,10 @@ async fn enter(state: &Preview, query: &str) -> Response {
 }
 
 /// The files of a release, with the site's own 404 page when it has one;
-/// a page with `title` and `text` when there is no release yet.
-async fn serve_release(
-    root: &std::path::Path,
-    request: Request,
-    title: &str,
-    text: &str,
-) -> Response {
+/// `empty` when there is no release yet.
+async fn serve_release(root: &std::path::Path, request: Request, empty: Html<String>) -> Response {
     let mut response = if !root.exists() {
-        empty_site(title, text).into_response()
+        empty.into_response()
     } else {
         let missing = root.join("404.html");
         let serve =
@@ -442,12 +441,35 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Page shown while there is no release to serve.
+/// The project's site, linked from the pages that people outside the panel
+/// see.
+const PROJECT: &str = "https://damasco.dev";
+
+/// Page shown while there is no release to serve, inside the panel.
 fn empty_site(title: &str, text: &str) -> Html<String> {
+    page(title, text, "")
+}
+
+/// Page shown to someone outside the panel (a visitor before the site is
+/// published, a closed preview, an expired link): the same page, with a
+/// link to the project underneath.
+fn visitor_page(title: &str, text: &str) -> Html<String> {
+    page(
+        title,
+        text,
+        &format!(
+            r#"<footer><a href="{PROJECT}" target="_blank" rel="noreferrer">damasco.dev</a></footer>"#
+        ),
+    )
+}
+
+/// The page of `empty_site.html` with its title, text and footer.
+fn page(title: &str, text: &str, footer: &str) -> Html<String> {
     Html(
         include_str!("empty_site.html")
             .replace("{title}", title)
-            .replace("{text}", text),
+            .replace("{text}", text)
+            .replace("{footer}", footer),
     )
 }
 
@@ -624,6 +646,16 @@ mod tests {
                 .1
                 .contains("not published yet")
         );
+    }
+
+    #[tokio::test]
+    async fn pages_outside_the_panel_link_the_project() {
+        let private = call(Some("main.preview.panel.localhost"), "/").await.1;
+        assert!(private.contains(r#"href="https://damasco.dev""#));
+        let unpublished = call(Some("main.localhost"), "/").await.1;
+        assert!(unpublished.contains(r#"href="https://damasco.dev""#));
+        assert!(!empty_site("t", "x").0.contains("damasco.dev"));
+        assert!(!empty_site("t", "x").0.contains("{footer}"));
     }
 
     #[tokio::test]
