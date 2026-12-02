@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
@@ -471,6 +471,8 @@ pub struct AccountStatus {
     pub verification_url: Option<String>,
     /// Why the account cannot be checked now, if so.
     pub problem: Option<String>,
+    /// The CLI is being downloaded: the panel waits and asks again.
+    pub downloading: bool,
 }
 
 impl AccountStatus {
@@ -487,6 +489,7 @@ impl AccountStatus {
             user_code: None,
             verification_url: None,
             problem: None,
+            downloading: false,
         }
     }
 }
@@ -546,14 +549,70 @@ pub struct Account {
     /// One request of Codex's account at a time: its credentials file is
     /// shared.
     codex: Mutex<()>,
-    /// A download of a CLI in progress.
-    downloading: std::sync::Mutex<Option<Provider>>,
+    /// The download of a CLI in progress, or the last one that failed.
+    downloads: Arc<std::sync::Mutex<Downloads>>,
     /// Why the last sign-in of Claude ended before its code, if it did.
     login_ended: std::sync::Mutex<Option<String>>,
     /// The models each CLI offers the account, once asked.
     claude_models: Mutex<Option<Vec<Model>>>,
     codex_models: Mutex<Option<Vec<Model>>>,
     data_dir: PathBuf,
+}
+
+/// Why an assistant's CLI cannot run yet.
+struct Unready {
+    problem: String,
+    /// A download is under way: asking again tells when it is over.
+    downloading: bool,
+}
+
+/// How long a failed download is reported before the next request starts
+/// another: a machine without network does not download on every check.
+const DOWNLOAD_RETRY: Duration = Duration::from_secs(30);
+
+/// The downloads of the CLIs: one at a time, and the last failure.
+#[derive(Default)]
+struct Downloads {
+    running: Option<Provider>,
+    failed: Option<(Provider, String, Instant)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Check {
+    /// Nothing under way for it: a download starts now.
+    Start,
+    /// A download is under way, of it or of another CLI before it.
+    Running,
+    /// Its last download failed a moment ago, for this reason.
+    Failed(String),
+}
+
+impl Downloads {
+    /// What to do about a missing CLI of `provider`. `Start` marks the
+    /// download as under way.
+    fn check(&mut self, provider: Provider, now: Instant) -> Check {
+        if self.running.is_some() {
+            return Check::Running;
+        }
+        if let Some((failed, err, at)) = &self.failed
+            && *failed == provider
+        {
+            if now.duration_since(*at) < DOWNLOAD_RETRY {
+                return Check::Failed(err.clone());
+            }
+            self.failed = None;
+        }
+        self.running = Some(provider);
+        Check::Start
+    }
+
+    /// The download under way ended, with `outcome`.
+    fn finish(&mut self, outcome: Result<(), String>, now: Instant) {
+        let Some(provider) = self.running.take() else {
+            return;
+        };
+        self.failed = outcome.err().map(|err| (provider, err, now));
+    }
 }
 
 /// How long a sign-in waits for its code.
@@ -566,7 +625,7 @@ impl Account {
             login: Mutex::new(None),
             device: Mutex::new(None),
             codex: Mutex::new(()),
-            downloading: std::sync::Mutex::new(None),
+            downloads: Arc::default(),
             login_ended: std::sync::Mutex::new(None),
             claude_models: Mutex::new(None),
             codex_models: Mutex::new(None),
@@ -595,9 +654,10 @@ impl Account {
     }
 
     pub async fn status_of(&self, provider: Provider) -> AccountStatus {
-        if let Some(problem) = self.download(provider) {
+        if let Some(unready) = self.download(provider) {
             let mut status = AccountStatus::of(provider);
-            status.problem = Some(problem);
+            status.downloading = unready.downloading;
+            status.problem = Some(unready.problem);
             return status;
         }
         match provider {
@@ -609,45 +669,56 @@ impl Account {
         }
     }
 
-    /// Starts downloading `provider`'s CLI when it is missing; the reason
-    /// it cannot run yet, if so.
-    fn download(&self, provider: Provider) -> Option<String> {
+    /// Starts downloading `provider`'s CLI when it is missing; why it
+    /// cannot run yet, if so.
+    fn download(&self, provider: Provider) -> Option<Unready> {
         let runtimes = &self.env.runtimes;
         if runtimes.missing(Some(provider)).is_empty() {
             return None;
         }
         if !runtimes.downloads(provider) {
-            return Some(format!(
-                "{} is not installed: set [runtimes] in the configuration",
-                provider.name()
-            ));
-        }
-        let mut downloading = self.downloading.lock().unwrap_or_else(|e| e.into_inner());
-        if downloading.is_none() {
-            *downloading = Some(provider);
-            let data_dir = self.data_dir.clone();
-            let node = runtimes.managed;
-            tokio::task::spawn_blocking(move || {
-                let outcome =
-                    crate::runtime::install(&data_dir, node, &[provider], false, &|step| {
-                        eprintln!("damasco: {step}")
-                    });
-                if let Err(err) = outcome {
-                    eprintln!("damasco: {} not installed: {err}", provider.name());
-                }
+            return Some(Unready {
+                problem: format!(
+                    "{} is not installed: set [runtimes] in the configuration",
+                    provider.name()
+                ),
+                downloading: false,
             });
         }
-        Some("the assistant is still being downloaded".into())
-    }
-
-    /// Clears the download flag once the CLI is on disk.
-    fn downloaded(&self) {
-        let mut downloading = self.downloading.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(provider) = *downloading
-            && self.env.runtimes.missing(Some(provider)).is_empty()
-        {
-            *downloading = None;
+        let mut downloads = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
+        match downloads.check(provider, Instant::now()) {
+            Check::Failed(err) => {
+                return Some(Unready {
+                    problem: format!("{} could not be downloaded: {err}", provider.name()),
+                    downloading: false,
+                });
+            }
+            Check::Running => {}
+            Check::Start => {
+                let data_dir = self.data_dir.clone();
+                let node = runtimes.managed;
+                let downloads = self.downloads.clone();
+                tokio::task::spawn_blocking(move || {
+                    let outcome =
+                        crate::runtime::install(&data_dir, node, &[provider], false, &|step| {
+                            eprintln!("damasco: {step}")
+                        })
+                        .map(drop)
+                        .map_err(|err| err.to_string());
+                    if let Err(err) = &outcome {
+                        eprintln!("damasco: {} not installed: {err}", provider.name());
+                    }
+                    downloads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .finish(outcome, Instant::now());
+                });
+            }
         }
+        Some(Unready {
+            problem: "the assistant is still being downloaded".into(),
+            downloading: true,
+        })
     }
 
     async fn forget_models(&self, provider: Provider) {
@@ -660,9 +731,8 @@ impl Account {
     /// Starts a sign-in of `provider` with its subscription.
     pub async fn start_login(&self, provider: Provider) -> Result<LoginStart, String> {
         self.forget_models(provider).await;
-        self.downloaded();
-        if let Some(problem) = self.download(provider) {
-            return Err(problem);
+        if let Some(unready) = self.download(provider) {
+            return Err(unready.problem);
         }
         // Still signed in from before: a new sign-in would end at once.
         if self.status_of(provider).await.signed_in {
@@ -687,8 +757,8 @@ impl Account {
     pub async fn use_key(&self, provider: Provider, key: &str) -> Result<(), String> {
         // Another account may see other models.
         self.forget_models(provider).await;
-        if let Some(problem) = self.download(provider) {
-            return Err(problem);
+        if let Some(unready) = self.download(provider) {
+            return Err(unready.problem);
         }
         match provider {
             Provider::Claude => self.claude_key(key).await,
@@ -738,7 +808,6 @@ impl Account {
 
     /// Stops sign-ins that waited too long.
     pub async fn expire_login(&self) {
-        self.downloaded();
         let mut slot = self.login.lock().await;
         if let Some(login) = slot.as_mut() {
             let ended = login.child.try_wait().ok().flatten();
@@ -1437,6 +1506,38 @@ pub fn idle() -> Arc<Account> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_runs_once_and_ends() {
+        let mut downloads = Downloads::default();
+        let now = Instant::now();
+        assert_eq!(downloads.check(Provider::Codex, now), Check::Start);
+        assert_eq!(downloads.check(Provider::Codex, now), Check::Running);
+        // Another CLI waits for the one under way.
+        assert_eq!(downloads.check(Provider::Claude, now), Check::Running);
+        downloads.finish(Ok(()), now);
+        assert_eq!(downloads.check(Provider::Claude, now), Check::Start);
+    }
+
+    #[test]
+    fn a_failed_download_is_told_then_tried_again() {
+        let mut downloads = Downloads::default();
+        let now = Instant::now();
+        assert_eq!(downloads.check(Provider::Codex, now), Check::Start);
+        downloads.finish(Err("connection refused".into()), now);
+        assert_eq!(
+            downloads.check(Provider::Codex, now + Duration::from_secs(1)),
+            Check::Failed("connection refused".into())
+        );
+        // The other CLI is not held back by it.
+        assert_eq!(downloads.check(Provider::Claude, now), Check::Start);
+        downloads.finish(Ok(()), now);
+        assert_eq!(
+            downloads.check(Provider::Codex, now + DOWNLOAD_RETRY),
+            Check::Start
+        );
+        assert_eq!(downloads.check(Provider::Codex, now), Check::Running);
+    }
 
     #[test]
     fn the_owner_s_instructions_take_one_place_only() {
