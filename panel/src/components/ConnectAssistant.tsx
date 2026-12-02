@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type SubmitEvent } from 'react'
 import { ApiError, agent, type AgentAccount } from '../api'
 import { textOf, type ProviderId } from '../assistants'
 import { sentence } from '../text'
-import { Icon, Mark } from './icons'
+import { Icon, Mark, Working } from './icons'
 import { ApiKeyForm } from './ApiKeyForm'
 import { Button } from './Button'
 import { buttonClass } from './buttonClass'
@@ -24,6 +24,12 @@ const CODE_LIFE_MS = 15 * 60 * 1000
 /** How long damasco waits for the code of a sign-in link (LOGIN_TIMEOUT in
  * agent.rs): after it, only a new link works. */
 const LINK_LIFE_MS = 15 * 60 * 1000
+
+/** How often the panel asks whether an assistant's download is over. */
+const DOWNLOAD_CHECK_MS = 3000
+
+/** The server's answer while an assistant's CLI is downloading (agent.rs). */
+const DOWNLOAD_WAIT = 'the assistant is still being downloaded'
 
 /** A sign-in with a code to enter on the vendor's site. */
 interface Device {
@@ -47,6 +53,9 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
   const [busy, setBusy] = useState(false)
   // The API key's form, instead of the subscription's sign-in.
   const [keyForm, setKeyForm] = useState(false)
+  // The assistant whose CLI is being downloaded: the way to connect it
+  // waits until the download is over.
+  const [downloading, setDownloading] = useState<ProviderId | null>(null)
   const text = textOf(chosen)
   const offered = account?.assistants ?? []
   const available = (id: ProviderId) =>
@@ -88,7 +97,13 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
       setExpired(false)
       setCode('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      // A download still going is a wait, not an error; one that ended in
+      // the meantime has the newer word, a failure for example.
+      const message = err instanceof Error ? err.message : String(err)
+      const status = await agent.account(chosen).catch(() => null)
+      if (status?.downloading) setDownloading(chosen)
+      else if (message === DOWNLOAD_WAIT && status?.problem) setError(status.problem)
+      else setError(message)
     }
     setBusy(false)
   }
@@ -134,6 +149,51 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
     return () => window.clearTimeout(timer)
   }, [linkUntil])
 
+  // The assistant waited for: a chosen one found downloading, or else the
+  // one in use, as its account says.
+  const waitingFor =
+    downloading ?? (!chosen && account?.downloading ? account.provider : null)
+
+  // A chosen assistant may still be downloading: asked once on choosing it.
+  useEffect(() => {
+    if (!chosen) return
+    let gone = false
+    agent
+      .account(chosen)
+      .then((status) => {
+        if (!gone && status.downloading) setDownloading(chosen)
+      })
+      .catch(() => {})
+    return () => {
+      gone = true
+    }
+  }, [chosen])
+
+  // While a download goes on the panel asks every few seconds, and the way
+  // to connect opens once it is over.
+  useEffect(() => {
+    if (!waitingFor) return
+    let gone = false
+    const check = async () => {
+      try {
+        const status = await agent.account(waitingFor)
+        if (gone || status.downloading) return
+        setDownloading(null)
+        if (status.problem) setError(status.problem)
+        // Without a chosen assistant the page around shows the account in
+        // use: it gets the new state.
+        if (!chosen) onConnected(await agent.account())
+      } catch {
+        // The next check tries again.
+      }
+    }
+    const timer = window.setInterval(check, DOWNLOAD_CHECK_MS)
+    return () => {
+      gone = true
+      window.clearInterval(timer)
+    }
+  }, [waitingFor, chosen, onConnected])
+
   // Step 1 is done while the opened link still works.
   const linkOpened = opened && !expired
 
@@ -142,7 +202,11 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
       <section className="connect" aria-labelledby="connect-title">
         <Mark size={44} />
         <h2 id="connect-title">Connect an assistant</h2>
-        <p className="connect-text connect-wait">{account.problem}. Try again in a minute.</p>
+        {waitingFor ? (
+          <Downloading name={textOf(waitingFor).name} />
+        ) : (
+          <p className="connect-text connect-wait">{sentence(error ?? account.problem)}</p>
+        )}
       </section>
     )
   }
@@ -190,6 +254,7 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
   }
 
   if (chosen && url === null) {
+    const waiting = downloading === chosen
     return (
       <section className="connect" aria-labelledby="connect-title">
         <Mark size={44} />
@@ -198,7 +263,7 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
           {text.name} works with a subscription of {text.plans}, or with an API key paid by use.
         </p>
         <div className="connect-options">
-          <button className="connect-option" onClick={start} disabled={busy}>
+          <button className="connect-option" onClick={start} disabled={busy || waiting}>
             <span className="connect-badge">{text.badge}</span>
             <span className="connect-option-text">
               <span className="connect-option-name">Subscription</span>
@@ -211,7 +276,7 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
               setKeyForm(true)
               setError(null)
             }}
-            disabled={busy}
+            disabled={busy || waiting}
           >
             <span className="connect-badge">{text.badge}</span>
             <span className="connect-option-text">
@@ -222,10 +287,14 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
             </span>
           </button>
         </div>
-        {error && (
-          <p className="connect-error" role="alert">
-            {sentence(error)}
-          </p>
+        {waiting ? (
+          <Downloading name={text.name} />
+        ) : (
+          error && (
+            <p className="connect-error" role="alert">
+              {sentence(error)}
+            </p>
+          )
         )}
         <button type="button" className="connect-restart" onClick={another} disabled={busy}>
           Choose another assistant
@@ -367,6 +436,20 @@ export function ConnectAssistant({ account, onConnected, initial, onCancel }: Co
         </button>
       </div>
     </section>
+  )
+}
+
+/** The wait for an assistant's CLI, downloaded the first time it is needed. */
+function Downloading({ name }: { name: string }) {
+  return (
+    <p className="connect-text connect-wait connect-downloading" role="status" aria-live="polite">
+      <Working size={16} label="Downloading" />
+      <span>
+        Downloading {name}. This usually takes under a minute.
+        <br />
+        The page continues on its own when it is done.
+      </span>
+    </p>
   )
 }
 

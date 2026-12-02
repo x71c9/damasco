@@ -287,6 +287,8 @@ export interface AgentAccount {
   user_code: string | null
   verification_url: string | null
   problem: string | null
+  /** Its CLI is being downloaded: asking again tells when it is done. */
+  downloading?: boolean
   /** The assistant in use, and those offered. */
   active?: ProviderId
   assistants?: OfferedAssistant[]
