@@ -5,6 +5,9 @@ import { BlockedMark, Mark, WaitingMark, Working } from '../components/icons'
 /** How long the panel waits for the new version before giving up. */
 const WAIT_MS = 10 * 60 * 1000
 
+/** The site of the project, linked from the name. */
+const SITE = 'https://damasco.dev'
+
 /** A version as the panel writes it: v0.1.2. */
 const shown = (version: string) => `v${version.replace(/^v/, '')}`
 
@@ -113,7 +116,9 @@ export function Version({ version }: { version: string }) {
       <div className="version-head">
         {mark}
         <p className="version-text">
-          <span className="version-name">damasco</span>
+          <a className="version-name" href={SITE} target="_blank" rel="noreferrer">
+            damasco
+          </a>
           <span className="version-line" aria-live="polite">
             {line}
           </span>

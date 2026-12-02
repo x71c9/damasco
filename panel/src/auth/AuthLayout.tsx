@@ -4,7 +4,7 @@ import { ThemeButton } from '../components/ThemeButton'
 import { currentTheme, setTheme, type Theme } from '../theme'
 import './Auth.css'
 
-const REPOSITORY = 'https://github.com/x71c9/damasco'
+const PROJECT = 'https://damasco.dev'
 
 interface AuthLayoutProps {
   title: string
@@ -35,8 +35,8 @@ export function AuthLayout({ title, site, children }: AuthLayoutProps) {
         </div>
         {children}
       </div>
-      <a className="auth-project" href={REPOSITORY} target="_blank" rel="noreferrer">
-        damasco on GitHub
+      <a className="auth-project" href={PROJECT} target="_blank" rel="noreferrer">
+        damasco.dev
       </a>
     </main>
   )
