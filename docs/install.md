@@ -129,7 +129,7 @@ On NixOS the installer does not apply: units and users belong in the system conf
 | `services.damasco.instances.<name>` | `{ }` | More installations, each with `panelDomain`, `port` (required), `askPort` and `settings` |
 | `services.damasco.nodejs` | `nodejs_26` | Node.js, from the nixpkgs of the system |
 | `services.damasco.claudeCode` | the flake's | Claude Code, from the nixpkgs of the damasco flake |
-| `services.damasco.chromium` | `chromium` | The agent's headless browser, from the nixpkgs of the system; `null` leaves the agent without one. The module also turns on fontconfig and the default fonts |
+| `services.damasco.chromium` | the flake's | The agent's headless browser, from the nixpkgs of the damasco flake, as Claude Code; `null` leaves the agent without one. The module also turns on fontconfig and the default fonts |
 | `services.damasco.package` | the flake's | The damasco package |
 
 The module creates the same names and paths as the installer: `damasco.service` with the user `damasco`, `/etc/damasco/damasco.toml` and `/var/lib/damasco`; for `instances.blog`, `damasco-blog.service`, `/etc/damasco-blog/damasco.toml` and `/var/lib/damasco-blog`. The rest of this guide applies as it is, apart from these differences:

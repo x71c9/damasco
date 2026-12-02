@@ -61,9 +61,12 @@ pub const IN_SANDBOX: &str = "/etc/claude-code";
 /// browser makes by itself (updates, preconnections to the search engine,
 /// network time), each of which would wait for a person in the chat. The
 /// flags are those Playwright starts Chromium with; a caller's own come
-/// after and win.
+/// after and win. The browser runs without the libraries its caller was
+/// given: Claude Code from nixpkgs sets `LD_LIBRARY_PATH` to an alsa-lib of
+/// its own nixpkgs, which a Chromium of another glibc cannot load.
 const CHROMIUM_LAUNCHER: &str = r#"#!/bin/sh
 # Written by damasco: the agent's headless Chromium.
+unset LD_LIBRARY_PATH LD_PRELOAD
 exec "$DAMASCO_BROWSER" \
   --no-sandbox \
   --disable-field-trial-config \
@@ -402,6 +405,8 @@ mod tests {
         assert!(text.starts_with("#!/bin/sh"));
         assert!(text.contains("exec \"$DAMASCO_BROWSER\""));
         assert!(text.contains("--no-sandbox"));
+        // Nothing of the caller's libraries reaches the browser.
+        assert!(text.contains("unset LD_LIBRARY_PATH LD_PRELOAD"));
     }
 
     #[test]
