@@ -165,6 +165,82 @@ jobs:
           grep -q 'restarting damasco@blog.service' all.log
           curl -fsS -o /dev/null -H 'Host: panel.blog.example.com' http://127.0.0.1:4101/api/public
 
+      - name: the uninstaller deletes nothing without the name of the machine
+        run: |
+          if curl -fsSL "file://$PWD/uninstall.sh" | sudo bash 2> refused.log; then
+            exit 1
+          fi
+          grep -q 'nothing was deleted' refused.log
+          if curl -fsSL "file://$PWD/uninstall.sh" | sudo DAMASCO_CONFIRM=wrong bash 2> wrong.log; then
+            exit 1
+          fi
+          grep -q 'nothing was deleted' wrong.log
+          test -x /usr/local/lib/damasco/uninstall.sh
+          if sudo damasco uninstall 2> local.log; then
+            exit 1
+          fi
+          grep -q 'nothing was deleted' local.log
+          curl -fsSL "file://$PWD/uninstall.sh" \
+            | DAMASCO_CONFIRM="$(uname -n)" bash -s -- --dry-run \
+            | tee dry.log
+          grep -q 'damasco@blog.service' dry.log
+          grep -q 'nothing was stopped or deleted' dry.log
+          DAMASCO_CONFIRM="$(uname -n)" damasco uninstall --dry-run | tee local-dry.log
+          grep -q 'nothing was stopped or deleted' local-dry.log
+          test -x /usr/local/bin/damasco
+          sudo test -d /var/lib/damasco-blog
+          curl -fsS -o /dev/null -H 'Host: panel.blog.example.com' http://127.0.0.1:4101/api/public
+
+      - name: the uninstaller removes one named installation
+        run: |
+          sudo DAMASCO_CONFIRM="$(uname -n)" damasco --instance blog uninstall | tee blog-gone.log
+          grep -q 'damasco@blog.service is removed' blog-gone.log
+          test ! -e /etc/damasco-blog
+          sudo test ! -e /var/lib/damasco-blog
+          test -z "$(getent passwd damasco-blog || true)"
+          test ! -e /etc/sysusers.d/damasco-blog.conf
+          test ! -e /etc/systemd/system/damasco@blog.socket.d
+          test -z "$(ss -Hltn 'sport = :4101')"
+          test -x /usr/local/bin/damasco
+          curl -fsS -o /dev/null -H 'Host: panel.example.com' http://127.0.0.1:4100/api/public
+
+      - name: --keep-data leaves the installation for the installer to bring back
+        run: |
+          curl -fsSL "file://$PWD/uninstall.sh" \
+            | sudo DAMASCO_CONFIRM="$(uname -n)" bash -s -- --keep-data \
+            | tee keep.log
+          test ! -e /usr/local/bin/damasco
+          test ! -e /usr/local/lib/damasco
+          test ! -e /etc/systemd/system/damasco.service
+          test -f /etc/damasco/damasco.toml
+          sudo test -f /var/lib/damasco/installation.db
+          getent passwd damasco
+          test -z "$(ss -Hltn 'sport = :4100')"
+          curl -fsSL "file://$PWD/install.sh" \
+            | sudo DAMASCO_BASE_URL="file://$PWD/dist" bash \
+            | tee again.log
+          grep -q 'keeping /etc/damasco/damasco.toml' again.log
+          test -x /usr/local/lib/damasco/uninstall.sh
+          curl -fsS -H 'Host: panel.example.com' http://127.0.0.1:4100/api/public \
+            | grep -q '"site":"panel.example.com"'
+
+      - name: the uninstaller leaves nothing of damasco
+        run: |
+          curl -fsSL "file://$PWD/uninstall.sh" \
+            | sudo DAMASCO_CONFIRM="$(uname -n)" bash \
+            | tee gone.log
+          grep -q 'damasco is no longer on this machine' gone.log
+          test ! -e /usr/local/bin/damasco
+          test ! -e /usr/local/lib/damasco
+          test ! -e /etc/damasco
+          sudo test ! -e /var/lib/damasco
+          test -z "$(getent passwd damasco || true)"
+          test -z "$(find /etc/systemd/system /etc/sysusers.d /etc/apparmor.d -name 'damasco*')"
+          test -z "$(ss -Hltn 'sport = :4100')"
+          test -z "$(ss -Hltn 'sport = :4099')"
+          curl -fsSL "file://$PWD/uninstall.sh" | sudo bash | tee none.log
+          grep -q 'damasco is not installed on this machine' none.log
+
   release:
     name: release
     needs: install
@@ -205,4 +281,4 @@ jobs:
             --title "$GITHUB_REF_NAME" \
             --generate-notes \
             --latest="$latest" \
-            dist/damasco-*-linux.tar.gz dist/SHA256SUMS install.sh
+            dist/damasco-*-linux.tar.gz dist/SHA256SUMS install.sh uninstall.sh

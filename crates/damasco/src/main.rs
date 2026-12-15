@@ -47,6 +47,7 @@ mod site;
 mod sites;
 mod terminal;
 mod token;
+mod uninstall;
 mod update;
 
 use std::error::Error;
@@ -104,6 +105,18 @@ enum Command {
         /// Release to install, for example v0.1.2.
         #[arg(long)]
         version: Option<String>,
+    },
+    /// As root: remove damasco from this machine, or with --instance one
+    /// installation, after listing what goes and asking for the name of the
+    /// machine. Runs the uninstaller of the installed release.
+    Uninstall {
+        /// Show what would go and ask, without stopping or deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Remove only the program; configuration, data and system users
+        /// stay for the installer to bring back.
+        #[arg(long)]
+        keep_data: bool,
     },
     /// Inside the agent sandbox: pass a hook event of the CLI to damasco and
     /// print its answer.
@@ -189,6 +202,9 @@ async fn run(args: Args) -> ExitCode {
                 .await
                 .map_err(Box::<dyn Error>::from)
                 .and_then(|result| result.map_err(Box::<dyn Error>::from))
+        }
+        Command::Uninstall { dry_run, keep_data } => {
+            uninstall::run(args.instance.as_deref(), dry_run, keep_data).map_err(Box::from)
         }
         Command::Build => return build_once(&args.config).await,
         Command::SandboxRun {

@@ -78,7 +78,10 @@ sudo systemctl restart damasco           # after a change to the configuration
 sudo damasco update                      # installs the latest release of the same major version, as the panel button does
 sudo damasco owner-link                  # a new link for the owner
 sudo damasco check                       # what the machine lacks
+sudo damasco uninstall                   # removes damasco, after listing what goes and asking
 ```
+
+`damasco uninstall` asks for the name of the machine before deleting anything; `--dry-run` only shows what would go. Without the binary, the same uninstaller comes from the web: `curl -fsSL https://get.damasco.dev/uninstall.sh | sudo bash` ([Uninstall](docs/install.md#uninstall)).
 
 The configuration is `/etc/damasco/damasco.toml`, written by the installer from the domain of the panel it asked for:
 

@@ -44,6 +44,12 @@
 #                     installing or writing anything, and without root:
 #                     curl -fsSL .../install.sh | bash -s -- --dry-run
 #   NO_COLOR          any value: no colours and no animation
+#
+# uninstall.sh, next to this script, removes damasco again. The installer
+# keeps the one of its release in /usr/local/lib/damasco, which
+# damasco uninstall runs:
+#   sudo damasco uninstall
+#   curl -fsSL https://get.damasco.dev/uninstall.sh | sudo bash
 set -euo pipefail
 
 REPO="x71c9/damasco"
@@ -151,6 +157,10 @@ main() {
 
   step "installing the binary and the units"
   install -D -m 0755 "$release/damasco" "$binary"
+  # The uninstaller of this release, for damasco uninstall; older
+  # releases have none.
+  [ ! -f "$release/uninstall.sh" ] \
+    || install -D -m 0755 "$release/uninstall.sh" "$prefix/usr/local/lib/damasco/uninstall.sh"
   install_units "$release" "$prefix"
   install_apparmor "$release" "$prefix"
   ok "installed $binary" "systemd units"
@@ -571,6 +581,7 @@ finish_upgrade() {
   title "damasco $1 is installed; every installation on this machine runs it"
   printf '\n'
   row "logs" "$(code "journalctl -u damasco -u 'damasco@*' -f")"
+  row "uninstall" "$(code "sudo damasco uninstall")"
   printf '\n'
 }
 
@@ -581,6 +592,15 @@ finish() {
   row "backups" "$(link "$DOCS/backup.md")"
   row "logs" "$(code "journalctl -u $SERVICE -f")"
   row "lost password" "$(code "$OWNER_LINK") $(dim "as root")"
+  section "Uninstall"
+  if [ "$SERVICE" = damasco.service ]; then
+    row "on this machine" "$(code "sudo damasco uninstall")"
+    row "from the web" "$(code "curl -fsSL https://get.damasco.dev/uninstall.sh | sudo bash")"
+  else
+    row "on this machine" "$(code "sudo damasco --instance ${USER_NAME#damasco-} uninstall")"
+    row "from the web" "$(code "curl -fsSL https://get.damasco.dev/uninstall.sh | sudo DAMASCO_INSTANCE=${USER_NAME#damasco-} bash")"
+  fi
+  row "" "$(dim "both list what goes and ask before deleting; --dry-run only shows it")"
   printf '\n'
 }
 
