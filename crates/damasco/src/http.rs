@@ -85,8 +85,6 @@ async fn dispatch(State(apps): State<Arc<Apps>>, request: Request) -> Response {
                     db: runtime.db.clone(),
                     secure: apps.secure,
                     cookie: apps.config.cookie_name("preview"),
-                    // Browsers keep Secure cookies of localhost names
-                    // without HTTPS.
                     local: apps.config.local(),
                     frame_ancestors: apps.frame_ancestors.clone(),
                     panel: apps.config.panel_url(),
@@ -172,7 +170,8 @@ struct Preview {
     secure: bool,
     /// The name of the preview's cookie (`Config::cookie_name`).
     cookie: String,
-    /// The panel is a localhost name, as in development.
+    /// The panel is a localhost name: no domain, as in development or in an
+    /// installation tried through an SSH tunnel.
     local: bool,
     /// `frame-ancestors` naming the panel, the only page that may frame
     /// the preview.
@@ -184,6 +183,12 @@ struct Preview {
 impl Preview {
     fn cookie_name(&self) -> &str {
         &self.cookie
+    }
+
+    /// The name of the second cookie of a localhost panel over plain HTTP,
+    /// for browsers that refuse the first one (see `enter`).
+    fn lax_cookie_name(&self) -> String {
+        format!("{}_lax", self.cookie)
     }
 }
 
@@ -212,7 +217,7 @@ async fn preview_page(state: &Preview, request: Request) -> Response {
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(key, _)| *key == state.cookie_name())
+        .find(|(key, _)| *key == state.cookie_name() || *key == state.lax_cookie_name())
         .map(|(_, value)| value.to_string());
     let allowed = match session {
         Some(session) => state
@@ -223,12 +228,17 @@ async fn preview_page(state: &Preview, request: Request) -> Response {
         None => false,
     };
     if !allowed {
+        let text = if state.local && !state.secure {
+            "Open it from the panel of the site: it shows changes that are not online yet. \
+             Without HTTPS, Safari keeps no cookie for the preview inside the panel: \
+             there, Preview opens it in a tab of its own. Chrome or Firefox show it \
+             inside the panel too."
+        } else {
+            "Open it from the panel of the site: it shows changes that are not online yet."
+        };
         let mut response = (
             StatusCode::UNAUTHORIZED,
-            visitor_page(
-                "This preview is private",
-                "Open it from the panel of the site: it shows changes that are not online yet.",
-            ),
+            visitor_page("This preview is private", text),
         )
             .into_response();
         response.headers_mut().insert(
@@ -358,23 +368,36 @@ async fn enter(state: &Preview, query: &str) -> Response {
     // The preview opens inside the panel, another host: a partitioned
     // cookie reaches it there even where third-party cookies are blocked,
     // kept apart from any other site that would frame it. It needs Secure,
-    // which plain HTTP gets only on localhost names; elsewhere without
-    // HTTPS, Lax, for a panel and a preview on the same domain.
-    let attributes = if state.secure || state.local {
-        "SameSite=None; Secure; Partitioned"
-    } else {
-        "SameSite=Lax"
-    };
-    let cookie = format!(
-        "{}={session}; Path=/; HttpOnly; Max-Age=43200; {attributes}",
-        state.cookie_name()
-    );
+    // which plain HTTP gets only on localhost names, and not in Safari:
+    // there a localhost panel over plain HTTP also gets a Lax cookie, which
+    // opens the preview in a tab of its own (browsers count every localhost
+    // name as a site of its own, so no Lax cookie reaches the frame).
+    // Elsewhere without HTTPS, Lax, for a panel and a preview on the same
+    // domain.
+    let base = format!("={session}; Path=/; HttpOnly; Max-Age=43200; ");
+    let mut cookies = Vec::new();
+    if state.secure || state.local {
+        cookies.push(format!(
+            "{}{base}SameSite=None; Secure; Partitioned",
+            state.cookie_name()
+        ));
+    }
+    if !state.secure {
+        let name = if state.local {
+            state.lax_cookie_name()
+        } else {
+            state.cookie_name().to_string()
+        };
+        cookies.push(format!("{name}{base}SameSite=Lax"));
+    }
     let mut response = StatusCode::SEE_OTHER.into_response();
     let headers = response.headers_mut();
-    headers.insert(
-        header::SET_COOKIE,
-        header::HeaderValue::from_str(&cookie).expect("cookie"),
-    );
+    for cookie in cookies {
+        headers.append(
+            header::SET_COOKIE,
+            header::HeaderValue::from_str(&cookie).expect("cookie"),
+        );
+    }
     headers.insert(
         header::LOCATION,
         header::HeaderValue::from_str(&to).unwrap_or(header::HeaderValue::from_static("/")),
@@ -487,14 +510,18 @@ mod tests {
     /// address (`main.localhost`) before domains exist; the scheme stays
     /// https.
     fn app_with(site_db: crate::db::Handle) -> Router {
-        let config = Config::parse(
+        app_with_hosts(site_db, r#"panel = "panel.localhost""#)
+    }
+
+    fn app_with_hosts(site_db: crate::db::Handle, hosts: &str) -> Router {
+        let config = Config::parse(&format!(
             r#"
             listen = "127.0.0.1:4100"
             data_dir = "/var/lib/damasco"
             [hosts]
-            panel = "panel.localhost"
-            "#,
-        )
+            {hosts}
+            "#
+        ))
         .unwrap();
         let (db, registry, resolver) =
             crate::registry::single(crate::db::memory_installation(), site_db, &config);
@@ -521,6 +548,55 @@ mod tests {
         let status = response.status();
         let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn without_https_a_localhost_preview_also_gets_a_lax_cookie() {
+        let conn = crate::db::memory_site();
+        let code = crate::preview::code(&conn, 1).unwrap();
+        let app = app_with_hosts(
+            crate::db::Handle::new(conn),
+            "panel = \"admin.localhost\"\nscheme = \"http\"\nport = 4100",
+        );
+        let get = |path: &str, cookie: Option<&str>| {
+            let mut request =
+                Request::get(path).header(header::HOST, "main.preview.admin.localhost:4100");
+            if let Some(cookie) = cookie {
+                request = request.header(header::COOKIE, cookie);
+            }
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        let closed = get("/", None).await.unwrap();
+        assert_eq!(closed.status(), StatusCode::UNAUTHORIZED);
+        let body = to_bytes(closed.into_body(), 1 << 20).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("Safari"));
+
+        let entered = get(&format!("/_damasco/enter?code={code}"), None)
+            .await
+            .unwrap();
+        let cookies: Vec<String> = entered
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(cookies.len(), 2, "{cookies:?}");
+        assert!(
+            cookies[0].starts_with("damasco_preview_4100=") && cookies[0].contains("Partitioned")
+        );
+        assert!(
+            cookies[1].starts_with("damasco_preview_4100_lax=")
+                && cookies[1].contains("SameSite=Lax")
+        );
+        assert!(!cookies[1].contains("Secure"));
+        // Either one opens the preview.
+        for cookie in &cookies {
+            let session = cookie.split(';').next().unwrap();
+            assert_eq!(
+                get("/", Some(session)).await.unwrap().status(),
+                StatusCode::OK
+            );
+        }
     }
 
     #[tokio::test]
