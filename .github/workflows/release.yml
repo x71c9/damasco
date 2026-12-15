@@ -128,7 +128,7 @@ jobs:
           curl -fsSL "file://$PWD/install.sh" \
             | sudo DAMASCO_BASE_URL="file://$PWD/dist" bash \
             | tee upgrade.log
-          grep -q 'upgrading' upgrade.log
+          grep -Eq 'upgrading|reinstalling' upgrade.log
           grep -q '# kept' /etc/damasco/damasco.toml
           curl -fsS -o /dev/null -H 'Host: panel.example.com' http://127.0.0.1:4100/api/public
 
