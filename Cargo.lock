@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "damasco"
-version = "2.15.0"
+version = "2.15.1"
 dependencies = [
  "argon2",
  "axum",
