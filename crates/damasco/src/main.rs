@@ -230,6 +230,14 @@ async fn run_checks() -> Vec<check::Item> {
 }
 
 async fn serve(config_path: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    // Before any child process, the checks' included.
+    match cgroup::enter_main_leaf() {
+        Ok(true) => eprintln!(
+            "damasco: moved into the main leaf of the delegated cgroup (systemd older than 254)"
+        ),
+        Ok(false) => {}
+        Err(reason) => eprintln!("damasco: cannot enter the main leaf of the cgroup: {reason}"),
+    }
     let config = Config::load(config_path)?;
 
     let items = run_checks().await;

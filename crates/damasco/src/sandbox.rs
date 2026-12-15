@@ -154,10 +154,11 @@ impl Sandbox<'_> {
     }
 
     fn build(&self, program: &str, args: &[OsString], terminal: bool) -> std::io::Result<Prepared> {
-        let filter = seccomp_fd()?;
+        let disables_userns = disables_userns(&self.bwrap);
+        let filter = seccomp_fd(!disables_userns)?;
         let mut command = Command::new(&self.bwrap);
         command.env_clear();
-        let mut arguments = self.arguments()?;
+        let mut arguments = self.arguments_for(disables_userns)?;
         if terminal {
             arguments.retain(|argument| argument != "--new-session");
             for (key, value) in [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")] {
@@ -183,16 +184,24 @@ impl Sandbox<'_> {
         Ok(Prepared { command, filter })
     }
 
+    #[cfg(test)]
     fn arguments(&self) -> std::io::Result<Vec<OsString>> {
+        self.arguments_for(true)
+    }
+
+    fn arguments_for(&self, disables_userns: bool) -> std::io::Result<Vec<OsString>> {
         let mut a = Arguments::default();
         a.flag("--die-with-parent");
         a.flag("--new-session");
         a.flag("--unshare-all");
         // --unshare-all only tries the user namespace; it is required here.
         a.flag("--unshare-user");
-        // No new user namespaces inside: the layout set here is final.
-        a.flag("--disable-userns");
-        a.flag("--assert-userns-disabled");
+        // No new user namespaces inside: the layout set here is final. Older
+        // bubblewrap lacks the flags; the seccomp filter refuses them there.
+        if disables_userns {
+            a.flag("--disable-userns");
+            a.flag("--assert-userns-disabled");
+        }
         a.flag("--cap-drop").arg("ALL");
         a.flag("--hostname").arg("sandbox");
 
@@ -406,6 +415,21 @@ fn real(path: &Path, inside: &str, file: bool) -> std::io::Result<bool> {
     }
 }
 
+/// Whether bubblewrap has `--disable-userns` (0.8 and later; Ubuntu 22.04
+/// ships 0.6, RHEL 9 0.4), from its help, asked once. A bubblewrap that
+/// cannot be asked counts as recent: starting the sandbox reports it.
+pub fn disables_userns(bwrap: &Path) -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| match Command::new(bwrap).arg("--help").output() {
+        Ok(output) => {
+            let mut text = output.stdout;
+            text.extend(output.stderr);
+            String::from_utf8_lossy(&text).contains("--disable-userns")
+        }
+        Err(_) => true,
+    })
+}
+
 /// A sandbox command ready to spawn, with the descriptor of its seccomp
 /// filter.
 pub struct Prepared {
@@ -423,10 +447,10 @@ impl Prepared {
 
 /// A memory file holding the compiled seccomp filter, closed on exec except
 /// in the bubblewrap child (see `inherit_fd`).
-fn seccomp_fd() -> std::io::Result<std::os::fd::OwnedFd> {
+fn seccomp_fd(refuse_userns: bool) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::io::{Seek, Write};
     use std::os::fd::FromRawFd;
-    let program = crate::seccomp::program().map_err(std::io::Error::other)?;
+    let program = crate::seccomp::program(refuse_userns).map_err(std::io::Error::other)?;
     // SAFETY: memfd_create returns a new descriptor owned by nobody else.
     let fd = unsafe { libc::memfd_create(c"damasco-seccomp".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
@@ -718,6 +742,11 @@ mod tests {
             "build must not see the agent home"
         );
         assert!(joined.contains("--tmpfs /home/build"));
+        assert!(joined.contains("--disable-userns --assert-userns-disabled"));
+        // bubblewrap older than 0.8: the flags it lacks stay out.
+        let old = sandbox.arguments_for(false).unwrap();
+        assert!(!old.iter().any(|a| a.to_string_lossy().contains("userns")));
+        assert_eq!(old.len(), args.len() - 2);
     }
 
     #[test]

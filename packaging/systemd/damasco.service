@@ -23,8 +23,9 @@ RuntimeDirectoryMode=0700
 UMask=0077
 
 # A cgroup subtree of its own, to run the agent and the builds under memory,
-# CPU and process limits. The main process sits in the "main" leaf
-# (systemd 254 or later).
+# CPU and process limits. The main process sits in the "main" leaf: systemd
+# 254 and later start it there, older ones ignore DelegateSubgroup= and
+# damasco moves itself into it.
 Delegate=yes
 DelegateSubgroup=main
 OOMScoreAdjust=-100

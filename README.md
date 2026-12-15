@@ -45,7 +45,7 @@ The installer asks for the domain of the panel, such as `panel.example.com`, and
 - **Publishing** lists every pending change; the chosen ones go online together, the others wait.
 - **The site** is a standard [Astro](https://astro.build) project in a git repository on the server, built into static files.
 - **The sandbox**: the agent and the builds run inside bubblewrap, under memory and process limits, with network access through an allowlist.
-- **The server**: one binary for x86_64 or aarch64, managed by systemd 254 or later (Debian 13, Ubuntu 24.04, Fedora 40 and newer), with cgroup v2, unprivileged user namespaces and 2 GB of memory. One installation serves several sites, each with its own domains, and new releases install from the panel.
+- **The server**: one binary for x86_64 or aarch64, managed by systemd 249 or later (Ubuntu 22.04, Debian 12, RHEL 9, Fedora 40 and newer), with cgroup v2, unprivileged user namespaces and 2 GB of memory. One installation serves several sites, each with its own domains, and new releases install from the panel.
 
 Documentation: [installation](docs/install.md), with reverse proxy, configuration, several sites and upgrades; [backup and restore](docs/backup.md).
 
