@@ -1,0 +1,12 @@
+{
+  "name": "damasco",
+  "description": "Installation, maintenance and removal of damasco on a Linux server, step by step",
+  "author": {
+    "name": "x71c9",
+    "url": "https://github.com/x71c9"
+  },
+  "homepage": "https://github.com/x71c9/damasco",
+  "repository": "https://github.com/x71c9/damasco",
+  "license": "AGPL-3.0-only",
+  "keywords": ["damasco", "self-hosted", "installation", "systemd"]
+}

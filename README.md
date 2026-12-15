@@ -111,6 +111,16 @@ build_allow = []                     # the same for the builds
 
 The sites' own domains are not in the file: they are added in the panel, and are served at once. Every key is described in [installation](docs/install.md#configuration). Caddy in front serves the panel, the previews and those domains, asking damasco at `127.0.0.1:4099` before each certificate. With nginx, or for a second installation on the same machine, the names go into the proxy by hand: [reverse proxy](docs/install.md#reverse-proxy).
 
+## A skill for the assistant
+
+`skills/damasco` is a skill for Claude Code and Codex that guides the installation step by step and answers about upgrades, backups, restores, known problems and removal. In Claude Code:
+
+```text
+/plugin install damasco --marketplace x71c9/damasco
+```
+
+On older versions of Claude Code, `/plugin marketplace add x71c9/damasco` and then `/plugin install damasco@damasco`. For Codex, or without plugins, the folder `skills/damasco` copied to `~/.agents/skills/damasco` (Codex) or `~/.claude/skills/damasco` (Claude Code).
+
 ## Development
 
 The binary is Rust (the version is pinned in `rust-toolchain.toml`) with the panel embedded, a React app built with Node.js 26. `shell.nix` provides both, plus bubblewrap and SQLite; with direnv, `.envrc` points `DAMASCO_CONFIG` at `dev/damasco.toml`.
