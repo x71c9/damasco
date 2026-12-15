@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/387d6cf7-2410-4bc8-939f-85cea22c2f49
 curl -fsSL https://get.damasco.dev/install.sh | sudo bash
 ```
 
-The installer asks for the domain of the panel, such as `panel.example.com`, and prints a link that creates the owner's account. Everything else happens in the panel: sites, their domains, the assistant. On NixOS the repository is a flake with a module, `services.damasco`: see [NixOS](docs/install.md#nixos).
+The installer asks for the domain of the panel, such as `panel.example.com`, and prints a link that creates the owner's account. Without a domain it installs on `admin.localhost`, reachable from the machine itself or through an SSH tunnel ([Without a domain](docs/install.md#without-a-domain)). Everything else happens in the panel: sites, their domains, the assistant. On NixOS the repository is a flake with a module, `services.damasco`: see [NixOS](docs/install.md#nixos).
 
 ## Details
 

@@ -19,7 +19,7 @@ The installer installs `bubblewrap`, `git`, `ca-certificates`, `libatomic` (need
 
 Installation is tested before each release on Ubuntu 24.04 (x86_64 and aarch64), and by hand on Ubuntu 22.04 and 26.04, Debian 12 and 13, AlmaLinux 9 and Fedora 45, the last two with SELinux enforcing. The aarch64 builds of damasco, Node.js, Claude Code and Codex are compatible with kernels using 16K pages, such as the one of the Raspberry Pi 5: their segments are aligned to 64K and their allocators do not assume 4K pages.
 
-Two DNS records point to the server before the installation: the panel, for example `panel.example.com`, and the wildcard of the previews, `*.preview.panel.example.com`. The domains of the sites come later, from the panel, which lists the records each one needs (see [Sites and domains](#sites-and-domains)). HTTPS is required: the session and preview cookies are `Secure`.
+Two DNS records point to the server before the installation: the panel, for example `panel.example.com`, and the wildcard of the previews, `*.preview.panel.example.com`. The domains of the sites come later, from the panel, which lists the records each one needs (see [Sites and domains](#sites-and-domains)). HTTPS is required: the session and preview cookies are `Secure`. An installation without a domain needs neither DNS records nor HTTPS, and is reachable only from the machine itself or through an SSH tunnel (see [Without a domain](#without-a-domain)).
 
 ## Install
 
@@ -29,7 +29,7 @@ curl -fsSL https://get.damasco.dev/install.sh | sudo bash
 
 `get.damasco.dev/install.sh` redirects to the installer of the latest release on GitHub, `https://github.com/x71c9/damasco/releases/latest/download/install.sh`, which works the same.
 
-The installer asks for the domain of the panel, for example `panel.example.com`; the preview of each site answers on `<slug>.preview.<panel>`, such as `blog.preview.panel.example.com`. Without a terminal, for example in provisioning scripts, the domain comes from `DAMASCO_PANEL`. Variables go after `sudo`, which does not pass the caller's environment:
+The installer asks for the domain of the panel, for example `panel.example.com`; the preview of each site answers on `<slug>.preview.<panel>`, such as `blog.preview.panel.example.com`. An empty answer installs without a domain, on `admin.localhost`; an IP address is refused, since the previews need names under the panel. Without a terminal, for example in provisioning scripts, the domain comes from `DAMASCO_PANEL`. Variables go after `sudo`, which does not pass the caller's environment:
 
 ```bash
 curl -fsSL https://get.damasco.dev/install.sh \
@@ -38,7 +38,7 @@ curl -fsSL https://get.damasco.dev/install.sh \
 
 | Variable | Effect |
 | :--- | :--- |
-| `DAMASCO_PANEL` | Domain of the panel on a new installation |
+| `DAMASCO_PANEL` | Domain of the panel on a new installation; `admin.localhost` (or another `*.localhost` name) installs without a domain. Required without a terminal |
 | `DAMASCO_INSTANCE` | Name of an installation besides the default one, see [Several installations on one machine](#several-installations-on-one-machine) |
 | `DAMASCO_PORT` | Local port of a new installation: 4100 for the default one, the first free one from 4101 for the others when unset |
 | `DAMASCO_ASK_PORT` | How a new installation brings its names to the reverse proxy. A port: Caddy asks damasco on it before getting a certificate, so domains added in the panel work at once; the default installation uses 4099 when unset. `none`: the names go into the proxy by hand, the default for named installations and the choice for nginx. Only one installation per machine asks on a port |
@@ -46,6 +46,7 @@ curl -fsSL https://get.damasco.dev/install.sh \
 | `DAMASCO_VERSION` | Release tag to install, for example `v2.0.0`; the latest release when unset |
 | `DAMASCO_BASE_URL` | Directory or URL holding the release archives and `SHA256SUMS`, instead of GitHub |
 | `DAMASCO_PREFIX` | Installs the files under this directory without root and without touching systemd; for testing the installer |
+| `DAMASCO_DRY_RUN` | `1`, or the argument `--dry-run` (`curl -fsSL https://get.damasco.dev/install.sh \| bash -s -- --dry-run`): the question, the steps and the closing instructions, simulated, without root and without downloading, installing or writing anything |
 
 The installer, in order:
 
@@ -55,7 +56,9 @@ The installer, in order:
 4. writes the files listed below, keeping an existing configuration;
 5. creates the `damasco` system user, enables `damasco.socket` and `damasco.service`;
 6. starts the service, waits until it listens, and shows the result of the environment checks the service ran at start;
-7. prints the next steps: the DNS records, the reverse proxy (with the Caddy configuration when the installation asks on a port) and the one-time link that creates the owner of the installation.
+7. prints the next steps: the DNS records, the reverse proxy (with the Caddy configuration when the installation asks on a port) and the one-time link that creates the owner of the installation; without a domain, how to open the panel on the machine or through an SSH tunnel.
+
+On a terminal the output has colours and a progress indicator for each step; `NO_COLOR` turns the colours and the animation off. In a pipe or a log, each step is a plain line starting with `damasco:`.
 
 | Path | Content |
 | :--- | :--- |
@@ -68,6 +71,37 @@ The installer, in order:
 | `/var/lib/damasco` | Data directory, created by systemd, readable by `damasco` only |
 
 The checksum guards against corrupted downloads. `SHA256SUMS` comes from the same release as the archive, so it does not replace trust in the GitHub repository.
+
+### Without a domain
+
+An installation without a domain is meant for trying damasco before a domain exists. The panel is `admin.localhost`, and the configuration adds, under `[hosts]`:
+
+```toml
+panel = "admin.localhost"
+scheme = "http"
+port = 4100
+```
+
+Browsers resolve `localhost` and its subdomains to their own machine without DNS. The panel answers on `http://admin.localhost:4100`, the preview of each site on `http://<slug>.preview.admin.localhost:4100` and its published version on `http://<slug>.localhost:4100`, with no certificate and no reverse proxy. damasco listens on `127.0.0.1` only, so nothing is open to the network.
+
+- **On the same machine** (a Linux laptop or desktop): the browser opens `http://admin.localhost:4100`.
+- **From another computer** (a server): an SSH tunnel carries the port, and stays open while the panel is in use:
+
+  ```bash
+  ssh -N -L 4100:127.0.0.1:4100 <user>@<server>
+  ```
+
+  The two port numbers stay equal: the panel refuses requests whose origin names another port. With PuTTY the same tunnel goes in Connection › SSH › Tunnels (source port `4100`, destination `127.0.0.1:4100`). Phones cannot open such a tunnel.
+
+Browsers count each `localhost` name as a site of its own, so the preview inside the panel is a third-party frame. Its cookie is partitioned (`SameSite=None; Secure; Partitioned`), which Chrome keeps over plain HTTP on `localhost` names: in Chrome the panel, the one-time link of the owner and the preview inside the panel work through a tunnel to a server. Safari refuses `Secure` cookies over plain HTTP and blocks cookies in third-party frames: the panel works, the frame of the preview shows "This preview is private", and Preview opens the preview in a tab of its own, through a second cookie, `SameSite=Lax`. Both were tested with Chrome on Linux and Safari 26 on macOS; Firefox is not verified.
+
+Moving to a domain later:
+
+1. point the domain and `*.preview.<domain>` to the server;
+2. in `/etc/damasco/damasco.toml`, set `panel` to the domain and remove `scheme` and `port`, then `systemctl restart damasco`;
+3. set up the reverse proxy ([Reverse proxy](#reverse-proxy)).
+
+Sites and their history stay. Sessions end, since the cookies change name with HTTPS, and the published sites leave `<slug>.localhost` until domains are added in the panel.
 
 ## Several installations on one machine
 
