@@ -1,10 +1,12 @@
 //! Resource limits for the sandbox, through cgroup v2.
 //!
 //! systemd delegates a cgroup subtree to the service (`Delegate=yes`) and
-//! keeps damasco itself in the `main` leaf (`DelegateSubgroup=main`). Next to
-//! it damasco creates `agent` and `build`, each with a memory ceiling, a lower
-//! CPU weight and a process cap. When a group runs out of memory the kernel
-//! stops that group only: the panel and the published site keep running.
+//! keeps damasco itself in the `main` leaf (`DelegateSubgroup=main`, systemd
+//! 254 and later; with older ones damasco moves itself there, see
+//! `enter_main_leaf`). Next to it damasco creates `agent` and `build`, each
+//! with a memory ceiling, a lower CPU weight and a process cap. When a group
+//! runs out of memory the kernel stops that group only: the panel and the
+//! published site keep running.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -128,6 +130,41 @@ fn unit_of(cgroup: &str) -> Option<String> {
                     .all(|c| c.is_ascii_alphanumeric() || "-_.@".contains(c))
         })
         .map(String::from)
+}
+
+/// systemd older than 254 ignores `DelegateSubgroup=main` and starts damasco
+/// at the top of its delegated cgroup, where cgroup v2 allows no processes
+/// next to the groups of the sandbox. There damasco creates `main` and moves
+/// itself into it, as newer systemd does before starting it. Call it first,
+/// before any child process: children started earlier would stay behind.
+/// Returns whether it moved; nothing happens when damasco is already in
+/// `main` or runs outside a system service.
+pub fn enter_main_leaf() -> Result<bool, String> {
+    let Some(own) = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|l| l.strip_prefix("0::").map(String::from))
+        })
+    else {
+        return Ok(false);
+    };
+    enter_main_leaf_at(Path::new("/sys/fs/cgroup"), &own, std::process::id())
+}
+
+fn enter_main_leaf_at(sysfs: &Path, own: &str, pid: u32) -> Result<bool, String> {
+    if !own.ends_with(".service") || unit_of(&format!("0::{own}")).is_none() {
+        return Ok(false);
+    }
+    let main = sysfs.join(own.trim_start_matches('/')).join("main");
+    match std::fs::create_dir(&main) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(format!("{}: {err}", main.display())),
+    }
+    // The whole process, every thread with it.
+    write(&main.join("cgroup.procs"), &pid.to_string())?;
+    Ok(true)
 }
 
 impl Cgroups {
@@ -306,6 +343,31 @@ mod tests {
             groups.procs(Profile::Build),
             service.join("build/cgroup.procs")
         );
+    }
+
+    #[test]
+    fn moves_into_the_main_leaf_only_at_the_top_of_a_service() {
+        let dir = tempfile::tempdir().unwrap();
+        // systemd older than 254: damasco starts at the top of its cgroup.
+        let service = dir
+            .path()
+            .join("system.slice/system-damasco.slice/damasco@blog.service");
+        std::fs::create_dir_all(&service).unwrap();
+        let own = "/system.slice/system-damasco.slice/damasco@blog.service";
+        assert!(enter_main_leaf_at(dir.path(), own, 42).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(service.join("main/cgroup.procs")).unwrap(),
+            "42"
+        );
+        // systemd 254 and later, development, and a shell: nothing to do.
+        for own in [
+            "/system.slice/damasco.service/main",
+            "/user.slice/user-1000.slice/session-1.scope",
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/damasco.service",
+        ] {
+            assert!(!enter_main_leaf_at(dir.path(), own, 42).unwrap(), "{own}");
+        }
+        assert!(!dir.path().join("system.slice/damasco.service").exists());
     }
 
     #[test]

@@ -7,16 +7,17 @@ damasco is a single binary that runs as a systemd service on a Linux server. The
 | | Minimum | Notes |
 | :--- | :--- | :--- |
 | Architecture | x86_64 or aarch64 | Static binaries, independent of the C library of the distribution |
-| systemd | 254 | Needed for `DelegateSubgroup=`. Debian 13, Ubuntu 24.04, Fedora 40, Arch Linux, openSUSE Tumbleweed and Raspberry Pi OS based on Debian 13 qualify; Debian 12, Raspberry Pi OS based on Debian 12, Ubuntu 22.04 and RHEL 9 do not |
+| systemd | 249 | Ubuntu 22.04 and later, Debian 12 and 13, RHEL 9 and its derivatives (AlmaLinux, Rocky Linux), Fedora 40, Arch Linux, openSUSE Tumbleweed and Raspberry Pi OS based on Debian 12 or 13 qualify. systemd 254 and later start damasco in the `main` leaf of its cgroup (`DelegateSubgroup=`); with older ones damasco moves itself there, and the log notes that systemd ignores `DelegateSubgroup=` |
 | cgroups | v2 (unified hierarchy) | The default on every distribution listed above |
 | User namespaces | Available to unprivileged users | On Ubuntu 23.10 and later the installer adds an AppArmor profile for bubblewrap |
+| bubblewrap | The distribution's | Installed by the installer. Before 0.8 (Ubuntu 22.04, RHEL 9) it lacks `--disable-userns`; the system call filter of the sandbox then refuses new user namespaces in its place |
 | Memory | 2 GB, 4 GB recommended | By default the agent may use 40% of the memory (at most 4 GiB with `assistant.full`, 2 GiB without) and a build 50% (at most 3 GiB). One agent turn and one build run at a time per installation, whatever the number of sites |
 | Disk | 5 GB free | Runtimes downloaded on first use (Node.js, Claude Code, Codex and, with `assistant.full`, the agent's headless Chromium: about 1 GB together); for each site, its `node_modules`, published releases and media. The panel warns under 2 GiB free |
 | Network | Outbound HTTPS | Runtime downloads, the assistant's API, npm |
 
 The installer installs `bubblewrap`, `git`, `ca-certificates`, `libatomic` (needed by the Node.js that damasco downloads) and the libraries and fonts of the agent's headless Chromium (NSS, ATK, X11, GBM, ALSA, fontconfig, Liberation) when missing, through `apt-get`, `dnf`, `pacman` or `zypper`.
 
-Installation is tested before each release on Ubuntu 24.04 (x86_64 and aarch64), and by hand on Debian 13 and Fedora 45 with SELinux enforcing. The aarch64 builds of damasco, Node.js, Claude Code and Codex are compatible with kernels using 16K pages, such as the one of the Raspberry Pi 5: their segments are aligned to 64K and their allocators do not assume 4K pages.
+Installation is tested before each release on Ubuntu 24.04 (x86_64 and aarch64), and by hand on Ubuntu 22.04 and 26.04, Debian 12 and 13, AlmaLinux 9 and Fedora 45, the last two with SELinux enforcing. The aarch64 builds of damasco, Node.js, Claude Code and Codex are compatible with kernels using 16K pages, such as the one of the Raspberry Pi 5: their segments are aligned to 64K and their allocators do not assume 4K pages.
 
 Two DNS records point to the server before the installation: the panel, for example `panel.example.com`, and the wildcard of the previews, `*.preview.panel.example.com`. The domains of the sites come later, from the panel, which lists the records each one needs (see [Sites and domains](#sites-and-domains)). HTTPS is required: the session and preview cookies are `Secure`.
 

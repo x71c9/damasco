@@ -39,8 +39,10 @@ set -euo pipefail
 
 REPO="x71c9/damasco"
 DOCS="https://github.com/$REPO/blob/master/docs"
-# DelegateSubgroup= in damasco.service.
-MIN_SYSTEMD=254
+# The oldest tested: Ubuntu 22.04. Before 254 systemd ignores
+# DelegateSubgroup= in damasco.service, and damasco moves itself into the
+# main leaf of its cgroup.
+MIN_SYSTEMD=249
 
 say() { printf 'damasco: %s\n' "$*"; }
 fail() { printf 'damasco: %s\n' "$*" >&2; exit 1; }
@@ -286,7 +288,7 @@ check_systemd() {
   have="$(systemctl --version | awk 'NR == 1 {print $2}')"
   have="${have%%[!0-9]*}"
   if [ -z "$have" ] || [ "$have" -lt "$MIN_SYSTEMD" ]; then
-    fail "systemd ${have:-of unknown version} is too old; damasco needs systemd $MIN_SYSTEMD or later (for example Debian 13, Ubuntu 24.04, Fedora 40)"
+    fail "systemd ${have:-of unknown version} is too old; damasco needs systemd $MIN_SYSTEMD or later (for example Ubuntu 22.04, Debian 12, RHEL 9)"
   fi
 }
 

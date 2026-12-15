@@ -230,7 +230,17 @@ fn bubblewrap(system: &System) -> Item {
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
     match try_sandbox(&bwrap) {
-        Ok(()) => Item::new(NAME, Level::Ok, format!("{version} starts a sandbox")),
+        Ok(()) if crate::sandbox::disables_userns(&bwrap) => {
+            Item::new(NAME, Level::Ok, format!("{version} starts a sandbox"))
+        }
+        // Older than 0.8: the seccomp filter does what --disable-userns does.
+        Ok(()) => Item::new(
+            NAME,
+            Level::Ok,
+            format!(
+                "{version} starts a sandbox; without --disable-userns, the system call filter refuses new user namespaces"
+            ),
+        ),
         Err(reason) => Item::new(
             NAME,
             Level::Fail,
