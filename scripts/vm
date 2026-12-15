@@ -8,7 +8,8 @@
 #   scripts/vm stop             power off
 #
 # Environment:
-#   DAMASCO_VM_OS    ubuntu (24.04, default), debian (13) or fedora (45)
+#   DAMASCO_VM_OS    ubuntu (24.04, default), ubuntu-26.04 (sudo is sudo-rs),
+#                    debian (13) or fedora (45)
 #   DAMASCO_VM_ARCH  x86_64 (default, with KVM) or aarch64 (emulated, slow;
 #                    ubuntu and debian only)
 #   DAMASCO_VM_DIR   where images, keys and disks live (~/.cache/damasco-vm)
@@ -27,6 +28,11 @@ fail() { printf 'vm: %s\n' "$*" >&2; exit 1; }
 
 # Image, checksum file and its hash command, and the default user.
 case "$OS-$ARCH" in
+  ubuntu-26.04-x86_64 | ubuntu-26.04-aarch64)
+    deb_arch=amd64; [ "$ARCH" = aarch64 ] && deb_arch=arm64
+    BASE_URL="https://cloud-images.ubuntu.com/resolute/current"
+    IMAGE="resolute-server-cloudimg-$deb_arch.img"
+    SUMS=SHA256SUMS; HASH=sha256sum; USER_NAME=ubuntu ;;
   ubuntu-x86_64 | ubuntu-aarch64)
     deb_arch=amd64; [ "$ARCH" = aarch64 ] && deb_arch=arm64
     BASE_URL="https://cloud-images.ubuntu.com/noble/current"
