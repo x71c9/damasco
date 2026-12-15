@@ -43,8 +43,10 @@ impl Resolver {
                 config.preview_host(&site.slug),
                 Surface::Preview(site.id.clone()),
             );
+            // A site named like the panel (`panel` next to
+            // `panel.localhost`) does not take its name.
             if let Some(host) = config.local_host(&site.slug) {
-                hosts.insert(host, Surface::Live(site.id.clone()));
+                hosts.entry(host).or_insert(Surface::Live(site.id.clone()));
             }
         }
         // Adding a domain refuses the names above; were one there anyway,
@@ -136,6 +138,17 @@ mod tests {
         );
         assert_eq!(
             table.resolve("blog.preview.admin.localhost"),
+            Some(Surface::Preview("A".into()))
+        );
+    }
+
+    #[test]
+    fn locally_a_site_named_like_the_panel_leaves_it_the_panel() {
+        let sites = [site("A", "panel")];
+        let table = Resolver::build(&config("panel.localhost"), &sites, &[]);
+        assert_eq!(table.resolve("panel.localhost"), Some(Surface::Panel));
+        assert_eq!(
+            table.resolve("panel.preview.panel.localhost"),
             Some(Surface::Preview("A".into()))
         );
     }
