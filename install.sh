@@ -80,7 +80,8 @@ main() {
   local config="$prefix$CONFIG" panel="" port="" ask=""
   if [ -z "$upgrade" ] && [ ! -f "$config" ]; then
     # Asked before anything is written; an upgrade keeps its configuration.
-    panel="$(ask_panel)"
+    ask_panel
+    panel="$PANEL"
     port="$(free_port "$prefix")"
     ask="$(ask_port "$prefix" "$port")"
   fi
@@ -508,17 +509,22 @@ install_apparmor() {
   fi
 }
 
-# Prints the domain of the panel, from DAMASCO_PANEL or asked on the terminal.
+# Sets PANEL to the domain of the panel, from DAMASCO_PANEL or asked on the
+# terminal. The question is read by this shell, never in a $(...) subshell:
+# with the installer piped into it, sudo-rs (the sudo of Ubuntu 26.04) starts
+# the command in the background of its terminal, and when the first read
+# stops it, it resumes the shell alone, so a subshell stopped with it would
+# wait forever, deaf to Ctrl+C.
 ask_panel() {
-  local panel="${DAMASCO_PANEL:-}"
-  if [ -z "$panel" ] && { : </dev/tty; } 2>/dev/null; then
+  PANEL="${DAMASCO_PANEL:-}"
+  if [ -z "$PANEL" ] && { : </dev/tty; } 2>/dev/null; then
     printf 'damasco: domain of the panel (for example panel.example.com): ' >/dev/tty
-    read -r panel </dev/tty
+    # Older sudo-rs (0.2.5 to 0.2.8) makes the read fail outright.
+    read -r PANEL </dev/tty 2>/dev/null || printf '\n' >/dev/tty || true
   fi
-  panel="$(printf '%s' "$panel" | tr '[:upper:]' '[:lower:]' | sed 's#^https\?://##; s#/.*##')"
-  [ -n "$panel" ] || fail "no domain given; run again with: sudo DAMASCO_PANEL=panel.example.com bash"
-  [[ "$panel" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || fail "$panel is not a domain such as panel.example.com"
-  printf '%s' "$panel"
+  PANEL="$(printf '%s' "$PANEL" | tr '[:upper:]' '[:lower:]' | sed 's#^https\?://##; s#/.*##')"
+  [ -n "$PANEL" ] || fail "no domain given; run again with: curl -fsSL https://get.damasco.dev/install.sh | sudo DAMASCO_PANEL=panel.example.com bash"
+  [[ "$PANEL" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || fail "$PANEL is not a domain such as panel.example.com"
 }
 
 # The port where the reverse proxy asks this new installation whether it
