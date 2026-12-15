@@ -56,13 +56,14 @@ The installer, in order:
 4. writes the files listed below, keeping an existing configuration;
 5. creates the `damasco` system user, enables `damasco.socket` and `damasco.service`;
 6. starts the service, waits until it listens, and shows the result of the environment checks the service ran at start;
-7. prints the next steps: the DNS records, the reverse proxy (with the Caddy configuration when the installation asks on a port) and the one-time link that creates the owner of the installation; without a domain, how to open the panel on the machine or through an SSH tunnel.
+7. prints the next steps: the DNS records, the reverse proxy (with the Caddy configuration when the installation asks on a port) and the one-time link that creates the owner of the installation; without a domain, how to open the panel on the machine or through an SSH tunnel; last, the two commands that uninstall ([Uninstall](#uninstall)).
 
 On a terminal the output has colours and a progress indicator for each step; `NO_COLOR` turns the colours and the animation off. In a pipe or a log, each step is a plain line starting with `damasco:`.
 
 | Path | Content |
 | :--- | :--- |
 | `/usr/local/bin/damasco` | The binary, with the panel embedded |
+| `/usr/local/lib/damasco/uninstall.sh` | The uninstaller of the release, run by `damasco uninstall` |
 | `/etc/damasco/damasco.toml` | Configuration |
 | `/etc/systemd/system/damasco.service`, `damasco.socket` | Service and listening socket (`127.0.0.1:4100`) |
 | `/etc/systemd/system/damasco-update.service`, `damasco-update.path` | Updates asked from the panel, run as root |
@@ -388,32 +389,35 @@ Going back to an earlier release after a migration is not supported: restore the
 ## Uninstall
 
 ```bash
-sudo systemctl disable --now damasco.service damasco.socket damasco-update.path
-sudo rm /usr/local/bin/damasco \
-  /etc/systemd/system/damasco.service /etc/systemd/system/damasco.socket \
-  /etc/systemd/system/damasco-update.service /etc/systemd/system/damasco-update.path \
-  /etc/sysusers.d/damasco.conf
-sudo rm -f /etc/apparmor.d/damasco-bwrap
-sudo systemctl daemon-reload
+sudo damasco uninstall
 ```
 
-The configuration (`/etc/damasco`), the data (`/var/lib/damasco`) and the `damasco` user remain until removed by hand:
+The command runs the uninstaller of the installed release, which the installer keeps in `/usr/local/lib/damasco/uninstall.sh`. The same script comes from the web, for a machine where the binary is missing or broken, or an installation older than 2.18.0:
 
 ```bash
-sudo rm -r /etc/damasco /var/lib/damasco
-sudo userdel damasco
+curl -fsSL https://get.damasco.dev/uninstall.sh | sudo bash
 ```
 
-The data directory holds the sites, their history and the credentials of the assistants.
+The uninstaller lists the installations on the machine, with their panel, number of sites and size of the data, and says what is deleted. It goes on only after the name of the machine (`uname -n`) is typed back. Without a terminal, `DAMASCO_CONFIRM` carries that name; a wrong or missing answer deletes nothing.
 
-A named installation goes on its own, leaving the others running:
+Everything goes, for every installation: the sites with their history, media, releases and builds, the logins of the assistants, the configuration, the data directory, the system user, then the binary, the uninstaller, the systemd units and the AppArmor profile. Published sites go offline at once. A copy of the data directory is the only way back ([Backup and restore](backup.md)).
+
+| Variable or argument | Effect |
+|---|---|
+| `DAMASCO_INSTANCE=<name>`, `--instance <name>` with `damasco uninstall` | Removes only that named installation; the program stays while other installations remain. |
+| `DAMASCO_KEEP_DATA=1`, `--keep-data` | Stops every installation and removes the program, keeping configuration, data and system users. Running the installer again, once per installation (with `DAMASCO_INSTANCE` for the named ones), brings them back as they were. |
+| `DAMASCO_CONFIRM=<name of the machine>` | Confirms without a terminal. |
+| `DAMASCO_DRY_RUN=1`, `--dry-run` | Lists what would go and asks, without stopping or deleting anything and without root; on a machine without damasco, on a sample installation. |
+
+From the web, arguments go after `bash -s --` and variables after `sudo`:
 
 ```bash
-sudo systemctl disable --now damasco@blog.service damasco@blog.socket damasco-update@blog.path
-sudo rm -r /etc/systemd/system/damasco@blog.socket.d /etc/sysusers.d/damasco-blog.conf
-sudo systemctl daemon-reload
-sudo rm -r /etc/damasco-blog /var/lib/damasco-blog
-sudo userdel damasco-blog
+sudo damasco uninstall --keep-data
+sudo damasco --instance blog uninstall
+curl -fsSL https://get.damasco.dev/uninstall.sh | sudo bash -s -- --keep-data
+curl -fsSL https://get.damasco.dev/uninstall.sh | sudo DAMASCO_INSTANCE=blog bash
 ```
 
-Removing the binary and the shared units, as above, also needs `damasco@.service`, `damasco@.socket` and `damasco-update@.path` in `/etc/systemd/system`, once no installation is left.
+A data directory moved elsewhere with `data_dir` is deleted only when it holds `installation.db` and belongs to the installation's user; otherwise it stays, and the uninstaller says so. A part that cannot be removed is a warning and the rest goes on: running the uninstaller again finishes the job.
+
+The uninstaller leaves in place the packages the installer added (bubblewrap, git, the libraries of the agent's browser), which other programs may use, the names of damasco in the reverse proxy, and the DNS records. On NixOS it refuses to run: the module `services.damasco` goes from the configuration, and its data directory stays until removed by hand.
