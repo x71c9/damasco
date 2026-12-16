@@ -4,7 +4,7 @@ import { Button } from '../components/Button'
 import { MediaChooser } from '../media/MediaChooser'
 import { Fold } from './Fold'
 import type { PMNode } from './richtext'
-import { firstWords, hasProblem } from './sections'
+import { firstWords, hasProblem, isShort, labelIn } from './sections'
 
 const TextEditor = lazy(() => import('./TextEditor'))
 
@@ -22,34 +22,72 @@ interface FieldInputsProps {
   /** The box around shows the label of the one field: only problems and
    * screen readers need it again. */
   titled?: boolean
+  /** The title of the chapter around, left out of the labels. */
+  prefix?: string
+}
+
+/** How each field sits in the grid: short fields go two by two. A pair has
+ * a row for the labels, one for the helps when either has one, and one for
+ * the inputs, so the inputs line up; the field without a help puts the
+ * empty room above its label, which stays next to its input. */
+function layout(fields: TypeField[]): { half: boolean; rows: number; pad: boolean }[] {
+  const out = fields.map(() => ({ half: false, rows: 1, pad: false }))
+  for (let at = 0; at + 1 < fields.length; at++) {
+    const one = fields[at]
+    const two = fields[at + 1]
+    if (!isShort(one) || !isShort(two)) continue
+    const helped = Boolean(one.help || two.help)
+    const rows = helped ? 3 : 2
+    out[at] = { half: true, rows, pad: helped && !one.help }
+    out[at + 1] = { half: true, rows, pad: helped && !two.help }
+    at++
+  }
+  return out
 }
 
 /** The fields of a page type, as a form: one input per kind of value. */
-export function FieldInputs({ fields, value, onChange, problems, path, pages, editable, titled = false }: FieldInputsProps) {
+export function FieldInputs({ fields, value, onChange, problems, path, pages, editable, titled = false, prefix }: FieldInputsProps) {
+  const places = layout(fields)
   return (
     <div className="type-fields">
-      {fields.map((field) => {
+      {fields.map((field, index) => {
         const here = `${path}.${field.name}`
         const id = here.replace(/[^a-zA-Z0-9]+/g, '-')
         const problem = problems[here]
         const named = titled && !problem && !field.required
+        const label = labelIn(field.label, prefix)
+        const place = places[index]
+        // A box of its own, such as a checkbox with its words, needs no
+        // label above.
+        const boxed = field.type === 'boolean'
         return (
-          <div key={field.name} className="field type-field">
-            <div className={named ? 'visually-hidden' : 'field-head'}>
-              <label htmlFor={id}>
-                {field.label}
-                {field.required && <span className="type-required"> · required</span>}
-              </label>
-              {problem && (
+          <div
+            key={field.name}
+            className="field type-field"
+            data-half={place.half || undefined}
+            style={place.half ? { gridRow: `span ${place.rows}` } : undefined}
+          >
+            {place.pad && <span className="type-pad" aria-hidden="true" />}
+            <div className={named || (boxed && !problem) ? 'visually-hidden' : 'field-head'}>
+              <label htmlFor={id}>{label}</label>
+              {problem ? (
                 <span className="field-error" role="alert" title={problem}>
                   {problem.charAt(0).toUpperCase() + problem.slice(1)}
                 </span>
+              ) : (
+                field.required && <span className="field-note">Required</span>
               )}
             </div>
+            {field.help && (
+              <p id={`${id}-help`} className="field-help">
+                {field.help}
+              </p>
+            )}
             <Input
               id={id}
               kind={field}
-              label={field.label}
+              label={label}
+              help={field.help ? `${id}-help` : undefined}
               value={value[field.name]}
               onChange={(next) => onChange({ ...value, [field.name]: next })}
               problems={problems}
@@ -58,7 +96,6 @@ export function FieldInputs({ fields, value, onChange, problems, path, pages, ed
               editable={editable}
               invalid={Boolean(problem)}
             />
-            {field.help && <p className="type-help">{field.help}</p>}
           </div>
         )
       })}
@@ -70,6 +107,8 @@ interface InputProps {
   id: string
   kind: Kind
   label: string
+  /** The id of the help that describes the input. */
+  help?: string
   value: unknown
   onChange: (value: unknown) => void
   problems: Record<string, string>
@@ -95,8 +134,8 @@ function emptyOf(kind: Kind): unknown {
   }
 }
 
-function Input({ id, kind, label, value, onChange, problems, path, pages, editable, invalid }: InputProps) {
-  const common = { id, disabled: !editable, 'aria-invalid': invalid || undefined }
+function Input({ id, kind, label, help, value, onChange, problems, path, pages, editable, invalid }: InputProps) {
+  const common = { id, disabled: !editable, 'aria-invalid': invalid || undefined, 'aria-describedby': help }
   switch (kind.type) {
     case 'text':
       return (
@@ -250,29 +289,30 @@ function ListInput({
             invalid={Boolean(problems[here])}
           />
         )
-        const removeButton = (
-          <Button variant="quiet" small disabled={!editable} onClick={() => remove(index)}>
-            Remove
-          </Button>
-        )
         return of.type === 'group' ? (
           <div key={name} className="type-list-box">
             <Fold
               small
-              title={`${label} ${index + 1}`}
-              summary={firstWords(of.fields ?? [], item)}
+              number={index + 1}
+              title={firstWords(of.fields ?? [], item) || `${label} ${index + 1}`}
               invalid={hasProblem(problems, here)}
               open={open.includes(name)}
               onOpen={(now) => setOpen((all) => (now ? [...all, name] : all.filter((one) => one !== name)))}
             >
               {input}
-              <div className="type-list-remove">{removeButton}</div>
+              <div className="type-list-remove">
+                <Button small disabled={!editable} onClick={() => remove(index)}>
+                  Remove
+                </Button>
+              </div>
             </Fold>
           </div>
         ) : (
           <div key={name} className="type-list-item">
             <div className="type-list-input">{input}</div>
-            {removeButton}
+            <Button disabled={!editable} onClick={() => remove(index)}>
+              Remove
+            </Button>
           </div>
         )
       })}

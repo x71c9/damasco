@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { ApiError, openPreview, pageTypes, pages, type Page, type PageSummary, type PageType } from '../api'
+import { ApiError, media as mediaApi, openPreview, pageTypes, pages, type Page, type PageSummary, type PageType } from '../api'
 import { PendingState } from '../changes/changes'
 import { useChanges } from '../changes/context'
 import { Button } from '../components/Button'
@@ -12,8 +12,11 @@ import { useNotices } from '../notices/context'
 import { lockedNotice } from '../notices/locked'
 import { dropParams, param } from '../navigation'
 import { BlocksEditor, type Block } from './BlocksEditor'
+import { Chapter } from './Chapter'
 import { FieldSections } from './FieldSections'
-import { Fold } from './Fold'
+import { Outline, type OutlineItem } from './Outline'
+import { chapterId, hasProblem, sectionsOf } from './sections'
+import { DESCRIPTION_SHOWN, GoogleResult, SharedLink, TITLE_SHOWN } from './SeoPreview'
 import '../components/Page.css'
 import './PageEditor.css'
 
@@ -68,6 +71,14 @@ function pointTo(field: string): boolean {
   box.classList.add('editor-pointed')
   window.setTimeout(() => box.classList.remove('editor-pointed'), 2600)
   return true
+}
+
+/** A long text as tall as what is written in it, without a scrollbar of
+ * its own. */
+function grow(element: HTMLTextAreaElement | null) {
+  if (!element) return
+  element.style.height = 'auto'
+  element.style.height = `${element.scrollHeight + 2}px`
 }
 
 /** JSON with the keys in order, to tell whether two pages are the same. */
@@ -125,10 +136,13 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
   // Raised when the form shows another version: the text editors read
   // their value once, so they start again.
   const [revision, setRevision] = useState(0)
-  // The boxes opened or closed here, whatever version the form shows.
+  // The chapters opened or closed here, whatever version the form shows:
+  // the sections of the type by their key, and `content`, `seo`, `place`.
   const [open, setOpen] = useState<Record<string, boolean>>({})
-  const [contentOpen, setContentOpen] = useState(true)
+  const isOpen = (key: string) => open[key] ?? true
+  const setOpenOne = (key: string) => (now: boolean) => setOpen((all) => ({ ...all, [key]: now }))
   const form = useRef<HTMLDivElement>(null)
+  const card = useRef<HTMLDivElement>(null)
   const current = useRef({ saved, draft, saving })
   // The field the address points to (`?field=…`), from a button of the
   // assistant; taken again when the address changes on this page.
@@ -242,6 +256,7 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
   }, [problems])
   const editable = !locked && !saving
   const type = types.find((t) => t.name === draft?.type)
+  const sections = useMemo(() => sectionsOf(type?.fields ?? []), [type])
   const parentAddress = useMemo(() => {
     const parent = list.find((page) => page.id === draft?.inside)
     return parent ? parent.address.replace(/\/$/, '') : ''
@@ -324,10 +339,28 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
   const isHome = draft.inside === null
   const seoTitle = draft.seo.title ?? ''
   const seoDescription = draft.seo.description ?? ''
+  const seoImage = (draft.seo.image as { media: string } | null)?.media ?? null
+  const path = isHome ? '/' : `${parentAddress}/${draft.slug}`
+  const anyProblem = (prefix: string) => Object.keys(problems).some((field) => field.startsWith(prefix))
+  const outline: OutlineItem[] = [
+    { id: 'chapter-title', title: 'Title', invalid: Boolean(problems.title) },
+    ...sections.map((section, index) => ({
+      id: chapterId(index),
+      title: section.title,
+      invalid: section.fields.some((field) => hasProblem(problems, `fields.${field.name}`)),
+    })),
+    { id: 'chapter-content', title: 'Page content', invalid: anyProblem('blocks') },
+    { id: 'chapter-seo', title: 'Search and sharing', invalid: anyProblem('seo') },
+    { id: 'chapter-place', title: 'Place on the site', invalid: Boolean(problems.inside || problems.slug) },
+  ]
 
   return (
     <section className="page-frame" aria-labelledby="editor-title" onKeyDown={onKeyDown}>
-      <div className="page-card editor-card" onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}>
+      <div
+        className="page-card editor-card"
+        ref={card}
+        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+      >
         <header className={`editor-head${scrolled ? " editor-head-stuck" : ""}`}>
           <button
             type="button"
@@ -387,22 +420,24 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
           />
         )}
 
-        <div className="editor-columns" key={revision} ref={form}>
-          <div className="editor-main">
-            <Field
-              id="page-title"
-              label="Title"
-              note="Also the name in the site menu."
-              error={problem('title')}
-              value={draft.title}
-              disabled={!editable}
-              onChange={(event) => change({ title: event.target.value })}
-            />
+        <div className="editor-layout" key={revision} ref={form}>
+          <Outline items={outline} scroller={card} />
+          <div className="editor-chapters">
+            <section className="chapter chapter-plain" id="chapter-title" aria-label="Title">
+              <Field
+                id="page-title"
+                label="Title"
+                help="Also the name in the site menu."
+                error={problem('title')}
+                value={draft.title}
+                disabled={!editable}
+                onChange={(event) => change({ title: event.target.value })}
+              />
+            </section>
 
-            {type && type.fields.length > 0 && (
+            {type && sections.length > 0 && (
               <FieldSections
-                title={`${type.label} details`}
-                fields={type.fields}
+                sections={sections}
                 value={draft.fields}
                 onChange={(fields) => change({ fields })}
                 problems={problems}
@@ -413,29 +448,124 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
               />
             )}
 
-            <section className="editor-section" aria-label="Page content">
-              <Fold
-                title="Page content"
-                summary={
-                  blocks.length === 0 ? 'No content yet' : `${blocks.length} ${blocks.length === 1 ? 'block' : 'blocks'}`
-                }
-                invalid={Object.keys(problems).some((field) => field.startsWith('blocks'))}
-                open={contentOpen}
-                onOpen={setContentOpen}
-              >
-                <BlocksEditor
-                  blocks={blocks}
-                  onChange={(next) => change({ blocks: next })}
-                  editable={editable}
-                  problem={problem}
-                />
-              </Fold>
-            </section>
-          </div>
+            <Chapter
+              id="chapter-content"
+              title="Page content"
+              summary={
+                blocks.length === 0 ? 'No content yet' : `${blocks.length} ${blocks.length === 1 ? 'block' : 'blocks'}`
+              }
+              invalid={anyProblem('blocks')}
+              open={isOpen('content')}
+              onOpen={setOpenOne('content')}
+            >
+              <BlocksEditor
+                blocks={blocks}
+                onChange={(next) => change({ blocks: next })}
+                editable={editable}
+                problem={problem}
+              />
+            </Chapter>
 
-          <aside className="editor-side">
-            <section className="editor-section" aria-label="Place on the site">
-              <h2>Place on the site</h2>
+            <Chapter
+              id="chapter-seo"
+              title="Search and sharing"
+              summary="How the page appears on Google and when its link is shared in a message"
+              invalid={anyProblem('seo')}
+              open={isOpen('seo')}
+              onOpen={setOpenOne('seo')}
+              narrow
+            >
+              <Field
+                id="seo-title"
+                label="Title in search results"
+                help={`Google shows about ${TITLE_SHOWN} characters. Empty: the page title.`}
+                note={`${seoTitle.length} / ${TITLE_SHOWN}`}
+                over={seoTitle.length > TITLE_SHOWN}
+                error={problem('seo.title')}
+                value={seoTitle}
+                disabled={!editable}
+                onChange={(event) => changeSeo({ title: event.target.value || null })}
+              />
+              <div className="field">
+                <div className="field-head">
+                  <label htmlFor="seo-description">Description in search results</label>
+                  {problem('seo.description') ? (
+                    <span className="field-error">{problem('seo.description')}</span>
+                  ) : (
+                    <span className={seoDescription.length > DESCRIPTION_SHOWN ? 'field-note field-over' : 'field-note'}>
+                      {seoDescription.length} / {DESCRIPTION_SHOWN}
+                    </span>
+                  )}
+                </div>
+                <p id="seo-description-help" className="field-help">
+                  Google shows about {DESCRIPTION_SHOWN} characters. Empty: the first text of the page.
+                </p>
+                <textarea
+                  id="seo-description"
+                  rows={3}
+                  ref={grow}
+                  aria-describedby="seo-description-help"
+                  aria-invalid={Boolean(problem('seo.description')) || undefined}
+                  value={seoDescription}
+                  disabled={!editable}
+                  onChange={(event) => {
+                    grow(event.currentTarget)
+                    changeSeo({ description: event.target.value || null })
+                  }}
+                />
+              </div>
+              <figure className="editor-look">
+                <figcaption className="field-label">On Google</figcaption>
+                <GoogleResult
+                  site={site}
+                  path={path}
+                  title={seoTitle || draft.title}
+                  description={seoDescription || 'The first text of the page.'}
+                />
+              </figure>
+              <label className="editor-check">
+                <input
+                  id="seo-hidden"
+                  type="checkbox"
+                  checked={draft.seo.hidden}
+                  disabled={!editable}
+                  onChange={(event) => changeSeo({ hidden: event.target.checked })}
+                />
+                Hide from search engines
+              </label>
+              <div className="field" id="seo-image">
+                <div className="field-head">
+                  <span className="field-label">Image when shared</span>
+                  {problem('seo.image') && <span className="field-error">{problem('seo.image')}</span>}
+                </div>
+                <p className="field-help">Shown on WhatsApp, Facebook, LinkedIn. Without one, the first picture of the page.</p>
+                <MediaChooser
+                  purpose="the image when shared"
+                  value={(draft.seo.image as { media: string } | null) ?? null}
+                  editable={editable}
+                  onChange={(image) => changeSeo({ image })}
+                />
+              </div>
+              <figure className="editor-look">
+                <figcaption className="field-label">In a message</figcaption>
+                <SharedLink
+                  site={site}
+                  image={seoImage ? mediaApi.fileUrl(seoImage) : null}
+                  title={seoTitle || draft.title}
+                  description={seoDescription || 'The first text of the page.'}
+                />
+              </figure>
+            </Chapter>
+
+            <Chapter
+              id="chapter-place"
+              title="Place on the site"
+              summary="Where the page sits in the site and in its menu"
+              invalid={Boolean(problem('inside') || problem('slug'))}
+              open={isOpen('place')}
+              onOpen={setOpenOne('place')}
+              narrow
+            >
               <div className="field">
                 <div className="field-head">
                   <label htmlFor="page-parent">Parent</label>
@@ -466,7 +596,7 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
                     </span>
                   )}
                 </div>
-                <div className="editor-address">
+                <div className="editor-address" data-disabled={!editable || isHome || undefined}>
                   <span className="editor-address-prefix">{parentAddress}/</span>
                   <input
                     id="page-slug"
@@ -487,70 +617,8 @@ export function PageEditor({ id, previewUrl, site, onBack }: PageEditorProps) {
                 />
                 Show it in the site menu
               </label>
-            </section>
-
-            <section className="editor-section" aria-label="Search engines and sharing">
-              <h2>Search engines and sharing</h2>
-              <p className="editor-note">
-                How the page appears on Google and when shared in a message. Empty fields use the
-                page title and the first text.
-              </p>
-              <div className="editor-serp" aria-label="Preview of the search result">
-                <span className="editor-serp-address">
-                  {(site ?? '') + (isHome ? (site ? '' : '/') : `${parentAddress}/${draft.slug}`)}
-                </span>
-                <span className="editor-serp-title">{seoTitle || draft.title}</span>
-                <span className="editor-serp-text">{seoDescription || 'The first text of the page.'}</span>
-              </div>
-              <Field
-                id="seo-title"
-                label="Title in search results"
-                note={`${seoTitle.length} / 60`}
-                error={problem('seo.title')}
-                value={seoTitle}
-                disabled={!editable}
-                onChange={(event) => changeSeo({ title: event.target.value || null })}
-              />
-              <div className="field">
-                <div className="field-head">
-                  <label htmlFor="seo-description">Description in search results</label>
-                  <span className={problem('seo.description') ? 'field-error' : 'field-note'}>
-                    {problem('seo.description') ?? `${seoDescription.length} / 160`}
-                  </span>
-                </div>
-                <textarea
-                  id="seo-description"
-                  rows={3}
-                  value={seoDescription}
-                  disabled={!editable}
-                  onChange={(event) => changeSeo({ description: event.target.value || null })}
-                />
-              </div>
-              <div className="field" id="seo-image">
-                <div className="field-head">
-                  <span className="editor-label">Image when shared</span>
-                  {problem('seo.image') && <span className="field-error">{problem('seo.image')}</span>}
-                </div>
-                <MediaChooser
-                  purpose="the image when shared"
-                  value={(draft.seo.image as { media: string } | null) ?? null}
-                  editable={editable}
-                  onChange={(image) => changeSeo({ image })}
-                />
-                <p className="editor-note">Shown on WhatsApp, Facebook, LinkedIn. Without one, the first picture of the page.</p>
-              </div>
-              <label className="editor-check">
-                <input
-                  id="seo-hidden"
-                  type="checkbox"
-                  checked={draft.seo.hidden}
-                  disabled={!editable}
-                  onChange={(event) => changeSeo({ hidden: event.target.checked })}
-                />
-                Hide from search engines
-              </label>
-            </section>
-          </aside>
+            </Chapter>
+          </div>
         </div>
       </div>
 

@@ -36,3 +36,11 @@
     padding-left: var(--space-3);
   }
 }
+
+/* A text field of a page type starts where the other fields start: the
+   block handle, shown under the pointer, stands outside the field. */
+@media (hover: hover) and (pointer: fine) {
+  .type-richtext .text-editor .bn-editor {
+    padding-left: 14px;
+  }
+}

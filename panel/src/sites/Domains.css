@@ -174,7 +174,7 @@
     column-gap: var(--space-3);
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
-    background: var(--field);
+    background: var(--veil);
   }
 
   .domains-records tr + tr {
