@@ -10,6 +10,7 @@ import { PageNotice } from '../notices/Notices'
 import { useNotices } from '../notices/context'
 import { lockedNotice } from '../notices/locked'
 import { BlocksEditor, type Block } from '../pages/BlocksEditor'
+import { Chapter } from '../pages/Chapter'
 import { sentence } from '../text'
 import { whereText } from './where'
 import '../components/Page.css'
@@ -56,6 +57,10 @@ export function ComponentEditor({ id, onBack }: { id: string; onBack: () => void
   const [leaving, setLeaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [scrolled, setScrolled] = useState(false)
+  // The chapters opened or closed here: `content`, `where`, `delete`.
+  const [open, setOpen] = useState<Record<string, boolean>>({})
+  const isOpen = (key: string) => open[key] ?? true
+  const setOpenOne = (key: string) => (now: boolean) => setOpen((all) => ({ ...all, [key]: now }))
   // Raised when the form shows another version: the text editors read
   // their value once, so they start again.
   const [revision, setRevision] = useState(0)
@@ -228,32 +233,49 @@ export function ComponentEditor({ id, onBack }: { id: string; onBack: () => void
           />
         )}
 
-        <div className="editor-columns" key={revision}>
-          <div className="editor-main">
-            <Field
-              id="component-name"
-              label="Name"
-              note="Only seen here in the panel."
-              error={problem('name')}
-              value={draft.name}
-              disabled={!editable}
-              onChange={(event) => change({ name: event.target.value })}
-            />
-            <section className="editor-section" aria-label="Content">
-              <h2>Content</h2>
+        <div className="editor-layout" key={revision}>
+          <div className="editor-chapters">
+            <section className="chapter chapter-plain" aria-label="Name">
+              <Field
+                id="component-name"
+                label="Name"
+                help="Only seen here in the panel."
+                error={problem('name')}
+                value={draft.name}
+                disabled={!editable}
+                onChange={(event) => change({ name: event.target.value })}
+              />
+            </section>
+
+            <Chapter
+              id="chapter-content"
+              title="Content"
+              summary={
+                draft.blocks.length === 0
+                  ? 'No content yet'
+                  : `${draft.blocks.length} ${draft.blocks.length === 1 ? 'block' : 'blocks'}`
+              }
+              invalid={Object.keys(problems).some((field) => field.startsWith('blocks'))}
+              open={isOpen('content')}
+              onOpen={setOpenOne('content')}
+            >
               <BlocksEditor
                 blocks={draft.blocks as Block[]}
                 onChange={(blocks) => change({ blocks })}
                 editable={editable}
                 problem={problem}
               />
-            </section>
-          </div>
+            </Chapter>
 
-          <aside className="editor-side">
-            <section className="editor-section" aria-label="Where it appears">
-              <h2>Where it appears</h2>
-              <p className="editor-note">{whereText(where, list)}.</p>
+            <Chapter
+              id="chapter-where"
+              title="Where it appears"
+              summary={`${whereText(where, list)}.`}
+              invalid={Boolean(whereProblem)}
+              open={isOpen('where')}
+              onOpen={setOpenOne('where')}
+              narrow
+            >
               <div className="components-choice" role="radiogroup" aria-label="Where it appears">
                 <label className="components-option" data-checked={draft.everywhere}>
                   <input
@@ -312,14 +334,23 @@ export function ComponentEditor({ id, onBack }: { id: string; onBack: () => void
                   ))}
                 </ul>
               )}
-            </section>
+            </Chapter>
 
-            <section className="editor-section" aria-label="Delete">
-              <Button className="pages-delete" variant="quiet" small disabled={!editable} onClick={() => setDeleting(true)}>
-                Delete the component
-              </Button>
-            </section>
-          </aside>
+            <Chapter
+              id="chapter-delete"
+              title="Delete"
+              summary="Removes the component from every page it appears on"
+              open={isOpen('delete')}
+              onOpen={setOpenOne('delete')}
+              narrow
+            >
+              <div>
+                <Button variant="danger" disabled={!editable} onClick={() => setDeleting(true)}>
+                  Delete the component
+                </Button>
+              </div>
+            </Chapter>
+          </div>
         </div>
       </div>
 

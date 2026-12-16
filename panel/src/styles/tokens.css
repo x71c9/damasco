@@ -5,37 +5,50 @@
    cream of dark is the ground of light. Dark is the reference theme; light
    swaps the neutrals and keeps the accent without its glow.
 
+   The fields are carved into the ground: in dark the card is lighter than
+   the frame and the fields are almost black; in light the fields are
+   almost white on the cream.
+
    Without a choice the panel follows the system. `data-theme` on <html>
    ("light" or "dark") is set by the theme switch and wins over the system.
    The color-scheme set here is also inherited by the preview iframe, so the
    preview follows the same theme. */
 
 :root {
-  --bg: #15120e;
-  --panel: #1d1914;
-  --raised: #28221b;
-  --pop: #241f18;
+  --bg: #2a231b;
+  --panel: #17130f;
+  --raised: #3a3127;
+  --pop: #332b22;
   /* The pressed button of a switch, and its text: in dark lighter than its
      group; in light filled like the active item of the rail, cream on ink. */
-  --switch-on: #3d352b;
-  --on-switch: #f2e8d8;
-  --line: #2d271f;
-  --line2: #3d352b;
+  --switch-on: #4f4437;
+  --on-switch: #f6ecdc;
+  --line: #3d342a;
+  --line2: #4f4437;
   /* Decoration and disabled states only: below 4.5:1 on bg. */
-  --dim: #857b6c;
-  --muted: #ada290;
-  --fg: #f2e8d8;
+  --dim: #948976;
+  --muted: #b8ad9a;
+  --fg: #f6ecdc;
+  /* Labels of fields: quieter than the values they name. */
+  --label: #d2c7b2;
+  /* Over a limit that is advice, not an error: a title longer than search
+     engines show. */
+  --warn-text: #f0b45a;
   /* Border of the selected block and of the field in use: lighter than fg,
      so a selection does not light up like text. */
-  --selection: #7d6e58;
-  /* Ground of text fields: a veil of the text colour over whatever surface
-     the field sits on, so it stands apart from the page and from cards
-     alike (lighter in dark, darker in light). --field-veil is stronger in
-     dark, where a light veil reads weaker. --field-solid is the same
-     colour over bg, for the browser's autofill, which needs an opaque one. */
-  --field-veil: 9%;
-  --field: color-mix(in srgb, var(--fg) var(--field-veil), transparent);
-  --field-solid: color-mix(in srgb, var(--fg) var(--field-veil), var(--bg));
+  --selection: #8a7a62;
+  /* Ground of text fields: almost black in dark, almost white in light, so
+     what is written stands apart from every surface. Opaque, as the
+     browser's autofill needs. */
+  --field: #110e0a;
+  --field-solid: var(--field);
+  /* Weight of what is written in a field: light text on dark reads
+     thinner, so dark writes it a little fuller. */
+  --field-weight: 430;
+  /* A veil of the text colour over any surface, for rows and buttons that
+     must stand apart from the box they sit in. */
+  --veil-amount: 9%;
+  --veil: color-mix(in srgb, var(--fg) var(--veil-amount), transparent);
   --accent: #ff2e8c;
   --on-accent: #1f0011;
   /* Red for icons only (the bin of Delete, error icons), never a ground. */
@@ -87,8 +100,12 @@
     --dim: #8f8370;
     --muted: #62574a;
     --fg: #1e1912;
+    --label: #62574a;
+    --warn-text: #9a5a00;
     --selection: #1e1912;
-    --field-veil: 5%;
+    --field: #fbf7f0;
+    --field-weight: 400;
+    --veil-amount: 5%;
     --danger-text: #c8202a;
     --glow-publish: none;
     --glow-selection: none;
@@ -111,8 +128,12 @@
   --dim: #8f8370;
   --muted: #62574a;
   --fg: #1e1912;
+  --label: #62574a;
+  --warn-text: #9a5a00;
   --selection: #1e1912;
-  --field-veil: 5%;
+  --field: #fbf7f0;
+  --field-weight: 400;
+  --veil-amount: 5%;
   --danger-text: #c8202a;
   --glow-publish: none;
   --glow-selection: none;

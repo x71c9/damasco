@@ -167,11 +167,11 @@
 
 
 /* A secondary button shares --raised with the box around it: inside a box it
-   takes the veil of the text fields, which stands apart from any ground. */
+   takes the veil of the text colour, which stands apart from any ground. */
 .assistant-box .button-secondary {
-  background: var(--field);
+  background: var(--veil);
 }
 
 .assistant-box .button-secondary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--fg) calc(var(--field-veil) * 2), transparent);
+  background: color-mix(in srgb, var(--fg) calc(var(--veil-amount) * 2), transparent);
 }

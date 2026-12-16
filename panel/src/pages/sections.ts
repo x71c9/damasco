@@ -125,13 +125,58 @@ export function inputsIn(fields: TypeField[]): number {
   )
 }
 
-/** More inputs than this do not fit at a glance: the boxes start closed. */
-const AT_A_GLANCE = 8
+/** The anchor of a section's chapter, for the outline. */
+export function chapterId(index: number): string {
+  return `chapter-${index}`
+}
 
-/** Whether the boxes start closed, the first one aside: they are then the
- * index of the page. */
-export function startsClosed(sections: FieldSection[]): boolean {
-  return sections.length > 1 && inputsIn(sections.flatMap((section) => section.fields)) > AT_A_GLANCE
+/** Characters of a text short enough to share a row with another field. */
+const SHORT_TEXT = 80
+
+/** Whether a field is short enough to stand beside another: numbers,
+ * dates, links to a page and texts with a small limit. */
+export function isShort(field: TypeField): boolean {
+  return (
+    field.type === 'number' ||
+    field.type === 'date' ||
+    field.type === 'page' ||
+    (field.type === 'text' && field.max != null && field.max <= SHORT_TEXT)
+  )
+}
+
+const SEPARATORS = /^[\s:·–—-]+/u
+
+function escaped(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** A label without the title of its chapter, which already stands above
+ * it: "Hero: button" in Hero is "Button", "Demo: video" in "Demo animata"
+ * is "Video", "Testo del footer" in Footer is "Testo". Unchanged when
+ * nothing would be left. */
+export function labelIn(label: string, title: string | undefined): string {
+  const name = title?.trim()
+  if (!name) return label
+  // "Part: what": the part is how the title starts.
+  const colon = /^([^:]+):\s*(.+)$/u.exec(label)
+  if (colon) {
+    const part = colon[1].trim().toLowerCase()
+    const lower = name.toLowerCase()
+    if (lower === part || (lower.startsWith(part) && /^[\s:·–—(-]/u.test(lower.slice(part.length)))) {
+      return capital(colon[2])
+    }
+  }
+  if (label.toLowerCase().startsWith(name.toLowerCase())) {
+    const after = label.slice(name.length)
+    if (SEPARATORS.test(after)) {
+      const rest = after.replace(SEPARATORS, '')
+      return rest ? capital(rest) : label
+    }
+    return label
+  }
+  const ending = new RegExp(`[\\s:·–—-]+(?:(?:di|del|dello|della|dei|degli|delle|de|du|des|of|the)\\s+)*${escaped(name)}$`, 'iu')
+  const rest = label.replace(ending, '')
+  return rest && rest !== label ? rest : label
 }
 
 /** The first words written in these fields, to tell a closed box apart. */

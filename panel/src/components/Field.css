@@ -15,9 +15,13 @@
   min-width: 0;
 }
 
-.field-head label {
+/* The label names the value and steps back from it: smaller and quieter
+   than what is written in the field. */
+.field-head label,
+.field-label {
   flex: 0 0 auto;
-  font-size: 13px;
+  color: var(--label);
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 18px;
 }
@@ -34,7 +38,23 @@
 }
 
 .field-note {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Over a limit that is advice: still saved, but cut where it is shown. */
+.field-note.field-over {
+  color: var(--warn-text);
+  font-weight: 500;
+}
+
+/* What the field is for, between the label and the field, so it is read
+   before writing and belongs to one field only. */
+.field-help {
+  margin: -2px 0 2px;
   color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 .field-error {
@@ -42,23 +62,51 @@
   font-weight: 500;
 }
 
-.field input {
+/* Text fields, lists of choices and long texts share one look: a ground
+   of their own and a border that answers the pointer and the focus. */
+.field input:not([type='checkbox'], [type='radio']),
+.field select,
+.field textarea {
   width: 100%;
   min-height: 44px;
   padding: 10px 14px;
-  border: 1.5px solid var(--line);
+  border: 1px solid var(--line2);
   border-radius: var(--radius-sm);
   background: var(--field);
+  color: var(--fg);
   font-size: 15px;
+  font-weight: var(--field-weight);
+  line-height: 1.5;
   outline: none;
+  transition: border-color 120ms ease;
 }
 
-.field input:focus {
+.field select {
+  padding: 0 12px;
+}
+
+.field textarea {
+  display: block;
+  resize: vertical;
+}
+
+.field :is(input, select, textarea):hover:not(:focus, :disabled) {
   border-color: var(--selection);
-  box-shadow: var(--glow-selection);
 }
 
-.field input[aria-invalid='true'] {
+.field :is(input, select, textarea):focus {
+  border-color: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+/* Read-only: no ground, a dashed border, the value in the quiet colour. */
+.field :is(input, select, textarea):disabled {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+
+.field :is(input, select, textarea)[aria-invalid='true'] {
   border-color: var(--danger-text);
 }
 
@@ -84,19 +132,8 @@
   transition: background-color 600000s 0s;
 }
 
-.field select {
-  width: 100%;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1.5px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--field);
-  color: var(--fg);
-  font-size: 15px;
-  outline: none;
-}
-
-.field select:focus {
-  border-color: var(--selection);
-  box-shadow: var(--glow-selection);
+@media (prefers-reduced-motion: reduce) {
+  .field :is(input, select, textarea) {
+    transition: none;
+  }
 }

@@ -12,13 +12,15 @@ interface FoldProps {
   onOpen: (open: boolean) => void
   /** A box inside another, such as an item of a list. */
   small?: boolean
+  /** The place of the box in its list, shown before the title. */
+  number?: number
   children: ReactNode
 }
 
 /** A titled box that opens and closes. What is inside stays there while it
  * is closed: the text editors keep their undo, and the browser's find
  * opens the box it finds words in. */
-export function Fold({ title, summary, invalid = false, open, onOpen, small = false, children }: FoldProps) {
+export function Fold({ title, summary, invalid = false, open, onOpen, small = false, number, children }: FoldProps) {
   return (
     <details
       className={`fold${small ? ' fold-small' : ''}`}
@@ -32,6 +34,7 @@ export function Fold({ title, summary, invalid = false, open, onOpen, small = fa
       }}
     >
       <summary className="fold-head">
+        {number !== undefined && <span className="fold-number">{number}</span>}
         <span className="fold-heading">
           <span className="fold-title" role="heading" aria-level={small ? 4 : 3}>
             {title}
