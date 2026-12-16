@@ -9,9 +9,9 @@ export type Section = 'website' | 'pages' | 'components' | 'media' | SettingsSec
 const WEBSITE_COOKIE = 'damasco_rail_website'
 
 /** Whether the website's group was left open, as the cookie remembers it:
- * closed until it is opened. */
+ * open until it is closed. */
 function storedOpen(): boolean {
-  return document.cookie.split('; ').includes(`${WEBSITE_COOKIE}=open`)
+  return !document.cookie.split('; ').includes(`${WEBSITE_COOKIE}=closed`)
 }
 
 function storeOpen(open: boolean) {
