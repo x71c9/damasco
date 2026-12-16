@@ -521,9 +521,17 @@ async fn build_files(
 
     let dist = env.site.join("dist");
     let _ = std::fs::remove_dir_all(&dist);
-    run(&sandbox, &["npm", "run", "build"], &mut log)
-        .await
-        .map_err(|e| fail(format!("the build failed: {e}"), &log))?;
+    // Astro keeps the pages it read in a cache, cleared only when the text
+    // of src/content.config.ts changes, not the generated schema it
+    // imports: a page read with an older schema would lose the fields a
+    // type gained. --force reads every page again.
+    run(
+        &sandbox,
+        &["npm", "run", "build", "--", "--force"],
+        &mut log,
+    )
+    .await
+    .map_err(|e| fail(format!("the build failed: {e}"), &log))?;
 
     // Held open from here: what is checked is what is copied, whatever the
     // name points to meanwhile.

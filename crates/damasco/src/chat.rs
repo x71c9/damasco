@@ -2060,6 +2060,14 @@ impl Chat {
                 "create_component" => cms.create_component(&arguments["component"]),
                 _ => return Err("unknown tool".to_string()),
             };
+            // The schema Astro reads the pages with follows the page types
+            // now, not only at the next build: a check build in the turn
+            // sees the fields the assistant just added.
+            if let Ok(schema) = crate::schema::Schema::load(&site)
+                && site.join(".git").is_dir()
+            {
+                let _ = crate::build::write_generated(&site, &schema);
+            }
             result
                 .map(|value| value.to_string())
                 .map_err(|err| err.to_string())
