@@ -19,9 +19,30 @@
 }
 
 .text-editor .bn-editor {
+  /* A narrow rail at the left holds the block handle: its room shows, so
+     the indented text reads as made on purpose. */
   padding: var(--space-3) var(--space-3) var(--space-3) 44px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--fg) 4%, transparent) 0 31px,
+    var(--line) 31px 32px,
+    transparent 32px
+  );
   font-size: 15px;
   line-height: 1.6;
+}
+
+.type-richtext .text-editor .bn-editor {
+  border-radius: calc(var(--radius-sm) - 1px);
+}
+
+.editor-block .text-editor .bn-editor {
+  border-radius: 0 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px);
+}
+
+/* The handle, 24 px, centred in the rail. */
+.text-editor .bn-side-menu {
+  transform: translateX(-16px);
 }
 
 .text-editor .bn-editor a {
@@ -29,18 +50,11 @@
   text-underline-offset: 3px;
 }
 
-/* Touch screens: BlockNote's side handle shows only under a pointer, so its
-   room at the left goes to the text. */
+/* Touch screens: BlockNote's side handle shows only under a pointer, so the
+   rail and its room go to the text. */
 @media (hover: none) and (pointer: coarse) {
   .text-editor .bn-editor {
     padding-left: var(--space-3);
-  }
-}
-
-/* A text field of a page type starts where the other fields start: the
-   block handle, shown under the pointer, stands outside the field. */
-@media (hover: hover) and (pointer: fine) {
-  .type-richtext .text-editor .bn-editor {
-    padding-left: 14px;
+    background: none;
   }
 }

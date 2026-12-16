@@ -11,6 +11,7 @@ import {
   BasicTextStyleButton,
   BlockTypeSelect,
   CreateLinkButton,
+  DragHandleButton,
   DragHandleMenu,
   FormattingToolbar,
   FormattingToolbarController,
@@ -59,8 +60,14 @@ function Toolbar() {
   )
 }
 
+/** Only the handle that drags a block and opens its menu: a new block comes
+ * from Enter, its kind from "/" or the toolbar. */
 function BlockSideMenu(props: Parameters<typeof SideMenu>[0]) {
-  return <SideMenu {...props} dragHandleMenu={BlockMenu} />
+  return (
+    <SideMenu {...props}>
+      <DragHandleButton {...props} dragHandleMenu={BlockMenu} />
+    </SideMenu>
+  )
 }
 
 function BlockMenu(props: Parameters<typeof DragHandleMenu>[0]) {
