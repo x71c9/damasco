@@ -19,7 +19,7 @@
   It runs on any Linux server, and its CMS keeps the site editable without the AI.
 </p>
 
-https://github.com/user-attachments/assets/387d6cf7-2410-4bc8-939f-85cea22c2f49
+https://github.com/user-attachments/assets/7e743b95-855c-4b68-9823-9b8ed702be8e
 
 ## How it works
 
