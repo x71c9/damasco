@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpStream, UnixListener, UnixStream};
 
 /// Hosts every assistant may reach: the npm registry for the site's
@@ -44,6 +44,8 @@ pub type Approve =
     Arc<dyn Fn(String) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
 
 const HEAD_LIMIT: usize = 8 * 1024;
+/// How long a client may take to send its request head.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Hostnames allowed through the proxy. `*.example.com` matches every
@@ -137,6 +139,22 @@ pub async fn serve(
     }
 }
 
+/// The head of a request, up to its empty line; `None` when the client ends
+/// before it or sends more than `HEAD_LIMIT`. The limit holds while reading:
+/// a line without an end never grows in memory.
+async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Option<String>> {
+    let mut reader = reader.take(HEAD_LIMIT as u64);
+    let mut head = String::new();
+    loop {
+        if reader.read_line(&mut head).await? == 0 {
+            return Ok(None);
+        }
+        if head.ends_with("\r\n\r\n") || head == "\r\n" {
+            return Ok(Some(head));
+        }
+    }
+}
+
 async fn handle(
     stream: UnixStream,
     allow: &Allowlist,
@@ -144,16 +162,13 @@ async fn handle(
     approve: Option<&Approve>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
-    let mut head = String::new();
-    loop {
-        let read = reader.read_line(&mut head).await?;
-        if read == 0 || head.len() > HEAD_LIMIT {
-            return Ok(());
-        }
-        if head.ends_with("\r\n\r\n") || head == "\r\n" {
-            break;
-        }
-    }
+    let head = match tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut reader)).await {
+        Ok(head) => head?,
+        Err(_) => None,
+    };
+    let Some(head) = head else {
+        return Ok(());
+    };
     let first = head.lines().next().unwrap_or_default();
     let mut parts = first.split_whitespace();
     let (method, target) = (
@@ -233,7 +248,28 @@ async fn reply(reader: BufReader<UnixStream>, status: &str, reason: &str) -> std
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn a_request_head_stays_within_its_limit() {
+        // A line that never ends: reading stops at the limit.
+        let endless = vec![b'a'; 4 * HEAD_LIMIT];
+        let mut reader = BufReader::new(&endless[..]);
+        assert_eq!(read_head(&mut reader).await.unwrap(), None);
+        let mut left = Vec::new();
+        reader.read_to_end(&mut left).await.unwrap();
+        assert_eq!(left.len(), 3 * HEAD_LIMIT);
+        // What follows the head stays for the upstream.
+        let request = b"CONNECT a.example:443 HTTP/1.1\r\nHost: a.example\r\n\r\nhello";
+        let mut reader = BufReader::new(&request[..]);
+        let head = read_head(&mut reader).await.unwrap().unwrap();
+        assert!(head.starts_with("CONNECT a.example:443 "));
+        let mut left = String::new();
+        reader.read_to_string(&mut left).await.unwrap();
+        assert_eq!(left, "hello");
+        // Cut short.
+        let mut reader = BufReader::new(&b"CONNECT a.example:443 HTTP/1.1\r\n"[..]);
+        assert_eq!(read_head(&mut reader).await.unwrap(), None);
+    }
 
     #[test]
     fn allowlist_matches_hosts_and_subdomains() {
