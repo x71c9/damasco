@@ -411,7 +411,15 @@ async fn enter(state: &Preview, query: &str) -> Response {
 
 /// The files of a release, with the site's own 404 page when it has one;
 /// `empty` when there is no release yet.
-async fn serve_release(root: &std::path::Path, request: Request, empty: Html<String>) -> Response {
+async fn serve_release(
+    root: &std::path::Path,
+    mut request: Request,
+    empty: Html<String>,
+) -> Response {
+    // The manifest is damasco's own: answered as any page that is not there.
+    if names_manifest(request.uri().path()) {
+        *request.uri_mut() = axum::http::Uri::from_static("/_damasco/not-found");
+    }
     let mut response = if !root.exists() {
         empty.into_response()
     } else {
@@ -439,6 +447,15 @@ async fn serve_release(root: &std::path::Path, request: Request, empty: Html<Str
         header::HeaderValue::from_static("no-cache"),
     );
     response
+}
+
+/// Whether `path` reaches the manifest at the top of a release, however it
+/// is written: escaped, or with empty and `.` segments.
+fn names_manifest(path: &str) -> bool {
+    percent_decode(path)
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .eq([".manifest.json"])
 }
 
 /// A value of a query string, with its %XX escapes decoded.
@@ -774,6 +791,33 @@ mod tests {
             call(Some("main.localhost"), "/apiary").await.0,
             StatusCode::OK
         );
+    }
+
+    #[tokio::test]
+    async fn the_manifest_of_a_release_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".manifest.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("index.html"), "home").unwrap();
+        std::fs::create_dir(dir.path().join(".well-known")).unwrap();
+        std::fs::write(dir.path().join(".well-known/a.json"), "{}").unwrap();
+        let get = async |path: &str| {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            serve_release(dir.path(), request, visitor_page("", ""))
+                .await
+                .status()
+        };
+        for path in [
+            "/.manifest.json",
+            "/.manifest.json?a=b",
+            "/%2Emanifest.json",
+            "/%2emanifest%2ejson",
+            "//.manifest.json",
+            "/./.manifest.json",
+        ] {
+            assert_eq!(get(path).await, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(get("/").await, StatusCode::OK);
+        assert_eq!(get("/.well-known/a.json").await, StatusCode::OK);
     }
 
     #[tokio::test]
